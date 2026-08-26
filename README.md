@@ -4,7 +4,7 @@ CargoPilot is an installable WebMCP and MCP companion for Cargo 3. It lets desig
 
 ## Live companion
 
-The production Vercel URL will be added after deployment.
+[https://cargopilot-webmcp.vercel.app](https://cargopilot-webmcp.vercel.app)
 
 The public companion is only an interface. Every user installs their own local CargoPilot connector, signs into Cargo in their own dedicated Chrome profile, and works only with their own sites. Cargo credentials and draft content are not stored on Vercel.
 

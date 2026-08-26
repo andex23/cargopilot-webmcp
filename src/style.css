@@ -65,6 +65,11 @@ h1, h2, p { margin: 0; }
 .install-strip strong { font-size: 12px; font-weight: 600; }
 .install-strip p { margin: 0; color: #c8c2b7; font-size: 11px; line-height: 1.4; }
 .install-strip a { padding-bottom: 2px; color: #f3efe6; border-bottom: 1px solid #f3efe6; font-size: 10px; letter-spacing: .1em; text-decoration: none; white-space: nowrap; }
+.install-strip .install-actions { align-items: center; justify-content: flex-end; gap: 14px; }
+.install-actions button { min-height: 31px; padding: 7px 11px; border: 1px solid #ff6b46; border-radius: 999px; color: #fff; background: #ff6b46; font-size: 10px; font-weight: 750; letter-spacing: .04em; white-space: nowrap; }
+.install-actions button:hover { border-color: #ff8569; background: #ff8569; }
+.install-actions button.connected { border-color: #61c89d; color: #caffea; background: transparent; }
+.install-actions button:disabled { cursor: wait; opacity: .7; }
 
 .shared-workspace { display: grid; grid-template-columns: 240px minmax(420px, 1fr) 316px; height: calc(100vh - 109px); min-height: 620px; }
 .page-rail, .inspector { min-width: 0; min-height: 0; background: var(--rail); }
@@ -381,7 +386,7 @@ body { color: var(--ink); background: #dfe2e9; }
   .install-strip div { display: block; }
   .install-strip div strong { display: block; margin-top: 4px; }
   .install-strip p { grid-column: auto; grid-row: auto; }
-  .install-strip a { justify-self: start; margin-top: 4px; }
+  .install-strip .install-actions { justify-content: flex-start; margin-top: 4px; }
   .topbar { position: static; display: grid; grid-template-columns: 1fr auto; min-height: 54px; }
   .brand { border-right: 0; }
   .brand span:last-child { display: none; }

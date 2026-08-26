@@ -9,3 +9,4 @@ apps/local-bridge/.playwright-cli/
 apps/local-bridge/node_modules/
 apps/local-bridge/dist/
 .vercel
+.playwright-cli/

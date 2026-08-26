@@ -11,7 +11,7 @@ import type {
   StagedAsset,
   WorkspaceSnapshot,
 } from "./types";
-import { api, ApiError, bridgeUrl } from "./api";
+import { api, ApiError, bridgeFetch, requiresLocalBridgePermission } from "./api";
 import "./style.css";
 import { registerWebMcpTools } from "./webmcp";
 
@@ -39,6 +39,7 @@ type AppState = {
   lastActivityId?: string;
   selectedTarget?: CanvasTarget;
   compareCheckpointId?: string;
+  bridgeState: "waiting" | "connecting" | "connected" | "failed";
 };
 
 const state: AppState = {
@@ -52,6 +53,7 @@ const state: AppState = {
   viewport: "desktop",
   createOpen: false,
   webmcp: { supported: false, registered: 0 },
+  bridgeState: requiresLocalBridgePermission ? "waiting" : "connecting",
 };
 
 const app = document.querySelector<HTMLDivElement>("#app");
@@ -87,9 +89,12 @@ app.innerHTML = `
     <section id="notice" class="notice" hidden aria-live="polite"></section>
 
     <section class="install-strip" aria-label="CargoPilot connection instructions">
-      <div><span>PUBLIC COMPANION</span><strong>Your Cargo session stays on your computer.</strong></div>
-      <p>Install the open-source local MCP once, then this page and your agent can work with your own authenticated Cargo drafts.</p>
-      <a href="https://github.com/andex23/cargopilot-webmcp#install" target="_blank" rel="noreferrer">Install CargoPilot ↗</a>
+      <div><span>PUBLIC COMPANION</span><strong id="bridge-message">Install the local MCP, then connect it here.</strong></div>
+      <p>Your Cargo login and drafts stay on your computer. Chrome will ask before this secure page can reach your local connector.</p>
+      <div class="install-actions">
+        <button id="connect-local" type="button">Connect local MCP</button>
+        <a href="https://github.com/andex23/cargopilot-webmcp#install" target="_blank" rel="noreferrer">Install ↗</a>
+      </div>
     </section>
 
     <div class="shared-workspace">
@@ -257,6 +262,8 @@ const ui = {
   saveState: element<HTMLElement>("#save-state"),
   sync: element<HTMLButtonElement>("#sync"),
   openSession: element<HTMLButtonElement>("#open-session"),
+  connectLocal: element<HTMLButtonElement>("#connect-local"),
+  bridgeMessage: element<HTMLElement>("#bridge-message"),
   newPage: element<HTMLButtonElement>("#new-page"),
   createForm: element<HTMLFormElement>("#create-form"),
   newPageTitle: element<HTMLInputElement>("#new-page-title"),
@@ -403,17 +410,37 @@ function render() {
   const pages = workspace?.pages ?? [];
   const snapshot = state.pageSnapshot;
   const selectedPage = pages.find((page) => page.id === state.selectedPageId) ?? snapshot?.page;
+  const bridgeConnected = state.bridgeState === "connected";
+
+  ui.connectLocal.disabled = state.bridgeState === "connecting";
+  ui.connectLocal.textContent = state.bridgeState === "connected"
+    ? "Local MCP connected"
+    : state.bridgeState === "connecting"
+      ? "Connecting…"
+      : state.bridgeState === "failed"
+        ? "Try local MCP again"
+        : "Connect local MCP";
+  ui.connectLocal.classList.toggle("connected", bridgeConnected);
+  ui.bridgeMessage.textContent = bridgeConnected
+    ? "Connected to your private CargoPilot workspace."
+    : "Install the local MCP, then connect it here.";
 
   ui.siteSelect.innerHTML = `<option value="">${sites.length ? "Select a site" : "No sites available"}</option>${sites
     .map((site) => `<option value="${escapeHtml(site.id)}" ${site.id === selectedSiteId ? "selected" : ""}>${escapeHtml(site.name)}</option>`)
     .join("")}`;
   ui.siteSelect.disabled = !authenticated || sites.length === 0 || Boolean(state.busy);
   ui.currentPageLabel.textContent = selectedPage?.title ?? "Select a page";
-  ui.agentState.textContent = state.webmcp.supported ? `${state.webmcp.registered} tools live` : "Bridge ready";
+  ui.agentState.textContent = bridgeConnected
+    ? state.webmcp.supported ? `${state.webmcp.registered} tools live` : "Bridge connected"
+    : "Waiting for local MCP";
   ui.connectionDot.className = `connection-dot ${authenticated ? "online" : connected ? "waiting" : ""}`;
   ui.connectionLabel.textContent = authenticated ? "Cargo connected" : connected ? "Sign in to Cargo" : "Cargo disconnected";
-  ui.toolStatus.textContent = state.webmcp.supported ? `${state.webmcp.registered} agent tools available` : "Local bridge available";
+  ui.toolStatus.textContent = bridgeConnected
+    ? state.webmcp.supported ? `${state.webmcp.registered} agent tools available` : "Local bridge available"
+    : "Connect the local MCP above";
   ui.openSession.textContent = connected ? "Focus Cargo" : "Open Cargo";
+  ui.openSession.disabled = !bridgeConnected || Boolean(state.busy);
+  ui.sync.disabled = !bridgeConnected || Boolean(state.busy);
 
   const query = ui.pageSearch.value.trim().toLowerCase();
   const visiblePages = query ? pages.filter((page) => page.title.toLowerCase().includes(query)) : pages;
@@ -580,6 +607,33 @@ async function refreshCollaboration(pageId = state.selectedPageId) {
   ]);
   state.tasks = tasks.data ?? [];
   state.checkpoints = checkpoints.data ?? [];
+}
+
+async function connectLocalBridge() {
+  if (state.bridgeState === "connecting" || state.bridgeState === "connected") return;
+  clearNotice();
+  state.bridgeState = "connecting";
+  render();
+  try {
+    const response = await bridgeFetch("/api/health", { method: "GET" });
+    if (!response.ok) throw new Error(`Local connector returned HTTP ${response.status}.`);
+    const health = await response.json() as { ok?: boolean };
+    if (health.ok !== true) throw new Error("Local connector health check failed.");
+    state.bridgeState = "connected";
+    showSuccess("Your local CargoPilot MCP is connected. Your Cargo data remains on this computer.");
+    await refresh();
+    const initialPage = state.workspace?.pages.find((page) => page.type === "page");
+    if (initialPage) await loadPage(initialPage.id, true);
+  } catch {
+    state.bridgeState = "failed";
+    showError(new ApiError(
+      "CargoPilot could not reach the local MCP.",
+      "LOCAL_BRIDGE_UNAVAILABLE",
+      "Install and start the connector, click Connect again, and allow Chrome's local network prompt.",
+    ));
+  } finally {
+    render();
+  }
 }
 
 async function refresh(refreshCargo = false, quiet = false) {
@@ -907,6 +961,8 @@ ui.openSession.addEventListener("click", async () => {
   }
 });
 
+ui.connectLocal.addEventListener("click", () => void connectLocalBridge());
+
 ui.sync.addEventListener("click", async () => {
   await refresh(true);
   if (state.selectedPageId) await loadPage(state.selectedPageId, true);
@@ -993,7 +1049,7 @@ ui.assetFileInput.addEventListener("change", async () => {
   render();
   try {
     for (const file of files) {
-      const response = await fetch(bridgeUrl(`/api/assets/stage?name=${encodeURIComponent(file.name)}`), {
+      const response = await bridgeFetch(`/api/assets/stage?name=${encodeURIComponent(file.name)}`, {
         method: "POST",
         headers: { "Content-Type": file.type, "X-Cargo-Actor": "human" },
         body: file,
@@ -1324,10 +1380,11 @@ state.webmcp = registration;
 window.addEventListener("pagehide", registration.cleanup, { once: true });
 
 render();
-await refresh();
-const initialPage = state.workspace?.pages.find((page) => page.type === "page");
-if (initialPage) await loadPage(initialPage.id, true);
+if (!requiresLocalBridgePermission) {
+  state.bridgeState = "waiting";
+  await connectLocalBridge();
+}
 
 window.setInterval(() => {
-  if (!state.busy && !document.hidden) void refresh(false, true);
+  if (state.bridgeState === "connected" && !state.busy && !document.hidden) void refresh(false, true);
 }, 5_000);

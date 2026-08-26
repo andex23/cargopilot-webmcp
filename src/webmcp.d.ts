@@ -1,6 +1,10 @@
 export {};
 
 declare global {
+  interface RequestInit {
+    targetAddressSpace?: "loopback" | "local" | "public";
+  }
+
   type WebMcpToolAnnotations = {
     readOnlyHint?: boolean;
     untrustedContentHint?: boolean;

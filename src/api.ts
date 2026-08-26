@@ -7,9 +7,25 @@ export const BRIDGE_BASE = sameOriginBridge
   ? ""
   : (configuredBridge?.replace(/\/$/, "") ?? "http://127.0.0.1:3210");
 
+const bridgeHost = BRIDGE_BASE ? new URL(BRIDGE_BASE).hostname : window.location.hostname;
+const bridgeAddressSpace: RequestInit["targetAddressSpace"] | undefined = BRIDGE_BASE
+  ? (["127.0.0.1", "localhost", "::1", "[::1]"].includes(bridgeHost) ? "loopback" : "local")
+  : undefined;
+
+export const requiresLocalBridgePermission = bridgeAddressSpace !== undefined;
+
 export function bridgeUrl(path: string) {
   if (path.startsWith("http://") || path.startsWith("https://")) return path;
   return `${BRIDGE_BASE}${path.startsWith("/") ? path : `/${path}`}`;
+}
+
+export function bridgeFetch(path: string, init: RequestInit = {}) {
+  const request = new Request(bridgeUrl(path), {
+    ...init,
+    mode: BRIDGE_BASE ? "cors" : init.mode,
+    ...(bridgeAddressSpace ? { targetAddressSpace: bridgeAddressSpace } : {}),
+  });
+  return fetch(request);
 }
 
 function normalizeBridgeUrls<T>(value: T): T {
@@ -39,7 +55,7 @@ export async function api<T>(
   path: string,
   options: { method?: "GET" | "POST"; body?: unknown; signal?: AbortSignal; humanApproval?: boolean; actor?: "human" | "agent" } = {},
 ) {
-  const response = await fetch(bridgeUrl(path), {
+  const response = await bridgeFetch(path, {
     method: options.method ?? (options.body === undefined ? "GET" : "POST"),
     headers: {
       ...(options.body === undefined ? {} : { "Content-Type": "application/json" }),
