@@ -1,5 +1,7 @@
 # CargoPilot
 
+<img src="public/cargopilot-thumbnail.png" alt="CargoPilot editorial project cover showing two cursors collaborating on a portfolio layout" width="640">
+
 CargoPilot is an installable WebMCP and MCP companion for Cargo 3. It lets designers, artists, photographers, and studios use an AI agent to inspect, create, revise, preview, and prepare their own Cargo portfolio drafts while keeping authentication and final publication under human control.
 
 ## Live companion
