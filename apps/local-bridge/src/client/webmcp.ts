@@ -1,0 +1,254 @@
+/// <reference path="./webmcp.d.ts" />
+
+import { api } from "./api";
+
+const objectSchema = (properties: Record<string, unknown>, required: string[] = []) => ({
+  type: "object",
+  properties,
+  required,
+  additionalProperties: false,
+});
+
+const text = (description: string) => ({ type: "string", description });
+
+export function toolDefinitions(): WebMcpTool[] {
+  const tool = (
+    definition: Omit<WebMcpTool, "execute"> & {
+      endpoint: string | ((input: Record<string, unknown>) => string);
+      method?: "GET" | "POST" | ((input: Record<string, unknown>) => "GET" | "POST");
+      body?: (input: Record<string, unknown>) => unknown;
+    },
+  ): WebMcpTool => ({
+    name: definition.name,
+    title: definition.title,
+    description: definition.description,
+    inputSchema: definition.inputSchema,
+    annotations: definition.annotations,
+    async execute(input, options) {
+      const endpoint = typeof definition.endpoint === "function" ? definition.endpoint(input) : definition.endpoint;
+      const method = typeof definition.method === "function" ? definition.method(input) : definition.method;
+      const result = await api(endpoint, {
+        method,
+        ...(method === "POST" ? { body: definition.body?.(input) ?? input } : {}),
+        signal: options.signal,
+        actor: "agent",
+      });
+      window.dispatchEvent(new CustomEvent("cargo-bridge:result", { detail: { tool: definition.name, result } }));
+      return result;
+    },
+  });
+
+  return [
+    tool({
+      name: "get_cargo_workspace",
+      title: "Inspect Cargo workspace",
+      description: "Get Cargo connection, authentication, sites, selected site, draft state, and page tree. Use first or after the user changes Cargo manually.",
+      inputSchema: objectSchema({ refresh: { type: "boolean", description: "Reload Cargo before reading state." } }),
+      annotations: { readOnlyHint: true, untrustedContentHint: true },
+      endpoint: (input) => input.refresh === true ? "/api/workspace/refresh" : "/api/workspace",
+      method: (input) => input.refresh === true ? "POST" : "GET",
+    }),
+    tool({
+      name: "open_cargo_session",
+      title: "Open Cargo browser",
+      description: "Launch or focus the dedicated visible Cargo browser. The user signs in directly there; never request their password in chat.",
+      inputSchema: objectSchema({ destination: { type: "string", enum: ["workspace", "selected_site"], description: "Where to open Cargo." } }),
+      endpoint: "/api/session/open",
+      method: "POST",
+    }),
+    tool({
+      name: "select_cargo_site",
+      title: "Select Cargo site",
+      description: "Select one available Cargo site as the boundary for later reads and changes. Use a site ID returned by get_cargo_workspace.",
+      inputSchema: objectSchema({ siteId: text("Exact Cargo site ID from the workspace.") }, ["siteId"]),
+      annotations: { untrustedContentHint: true },
+      endpoint: "/api/sites/select",
+      method: "POST",
+    }),
+    tool({
+      name: "get_cargo_page",
+      title: "Inspect Cargo page",
+      description: "Inspect one page's content, settings, and referenced assets before changing it. Use a page ID from the selected site's page tree.",
+      inputSchema: objectSchema({ pageId: text("Exact Cargo page ID from the page tree.") }, ["pageId"]),
+      annotations: { readOnlyHint: true, untrustedContentHint: true },
+      endpoint: (input) => `/api/pages/${encodeURIComponent(String(input.pageId))}`,
+    }),
+    tool({
+      name: "apply_cargo_page",
+      title: "Change Cargo page",
+      description: "Create, replace text on, rename, or duplicate a page in the selected site's unpublished draft.",
+      inputSchema: objectSchema(
+        {
+          operation: { type: "string", enum: ["create", "duplicate", "update", "rename"], description: "Verified page operation to perform." },
+          pageId: text("Required for update and rename."),
+          title: text("Required for create and rename."),
+          content: { type: "object", description: "For update, pass replacement text.", properties: { text: { type: "string" } }, additionalProperties: false },
+        },
+        ["operation"],
+      ),
+      annotations: { untrustedContentHint: true },
+      endpoint: "/api/pages/apply",
+      method: "POST",
+    }),
+    tool({
+      name: "duplicate_cargo_page",
+      title: "Use Cargo page as template",
+      description: "Duplicate a current Cargo page into a new unpublished draft. Use when the human chooses an existing page as the visual starting point.",
+      inputSchema: objectSchema({ pageId: text("Exact reference page ID."), title: text("Optional final title for the new draft.") }, ["pageId"]),
+      annotations: { untrustedContentHint: true },
+      endpoint: "/api/pages/apply",
+      method: "POST",
+      body: ({ pageId, title }) => ({ operation: "duplicate", pageId, ...(title === undefined ? {} : { title }) }),
+    }),
+    tool({
+      name: "list_staged_assets",
+      title: "List images ready for Cargo",
+      description: "List images the human has placed in the shared asset tray. Use their IDs with upload_cargo_assets.",
+      inputSchema: objectSchema({}),
+      annotations: { readOnlyHint: true, untrustedContentHint: true },
+      endpoint: "/api/assets/staged",
+    }),
+    tool({
+      name: "upload_cargo_assets",
+      title: "Upload images to Cargo",
+      description: "Upload selected images from the shared asset tray into the active Cargo site's asset library. This does not publish the site.",
+      inputSchema: objectSchema({
+        assetIds: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 20, description: "Exact staged asset IDs from list_staged_assets." },
+      }, ["assetIds"]),
+      annotations: { untrustedContentHint: true },
+      endpoint: "/api/assets/upload",
+      method: "POST",
+    }),
+    tool({
+      name: "compose_cargo_page",
+      title: "Start Cargo portfolio draft",
+      description: "Create a blank page or duplicate a chosen Cargo reference, safely apply text, upload staged images, and open the new unpublished draft for shared review.",
+      inputSchema: objectSchema({
+        title: text("Final title for the new Cargo draft."),
+        referencePageId: text("Optional existing Cargo page to duplicate as the visual starting point."),
+        text: text("Optional initial copy. Complex reference layouts are preserved for targeted canvas editing."),
+        assetIds: { type: "array", items: { type: "string" }, maxItems: 20, description: "Optional staged image IDs to upload for this draft." },
+      }, ["title"]),
+      annotations: { untrustedContentHint: true },
+      endpoint: "/api/pages/compose",
+      method: "POST",
+    }),
+    tool({
+      name: "preview_cargo",
+      title: "Preview Cargo draft",
+      description: "Capture verified desktop and mobile screenshots of the selected Cargo draft. Use before review and before preparing publication.",
+      inputSchema: objectSchema({
+        pageId: text("Optional page ID to preview."),
+        viewports: { type: "array", items: { type: "string", enum: ["desktop", "mobile"] }, maxItems: 2, description: "Viewports to capture." },
+      }),
+      annotations: { readOnlyHint: true, untrustedContentHint: true },
+      endpoint: "/api/preview",
+      method: "POST",
+    }),
+    tool({
+      name: "interact_cargo_canvas",
+      title: "Use shared Cargo canvas",
+      description: "Click, double-click, drag, scroll, type, or press a supported key in the same live Cargo content canvas the user is viewing. Use coordinates from the latest preview. Editor chrome and publication controls are blocked.",
+      inputSchema: objectSchema(
+        {
+          pageId: text("Exact selected Cargo page ID."),
+          viewport: { type: "string", enum: ["desktop", "mobile"], description: "Viewport used by the visible canvas." },
+          snapshotId: text("Exact snapshot ID returned by the latest preview or canvas action."),
+          action: { type: "string", enum: ["click", "double_click", "drag", "scroll", "type", "key"], description: "Canvas interaction to perform." },
+          x: { type: "number", minimum: 0, description: "Horizontal coordinate in the original preview." },
+          y: { type: "number", minimum: 0, description: "Vertical coordinate in the original preview." },
+          toX: { type: "number", minimum: 0, description: "Drag destination x coordinate." },
+          toY: { type: "number", minimum: 0, description: "Drag destination y coordinate." },
+          deltaX: { type: "number", minimum: -4000, maximum: 4000, description: "Horizontal wheel distance for a scroll action." },
+          deltaY: { type: "number", minimum: -4000, maximum: 4000, description: "Vertical wheel distance for a scroll action." },
+          text: text("Text to insert at the active Cargo insertion point."),
+          key: { type: "string", enum: ["Enter", "Backspace", "Delete", "Escape", "Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "SelectAll"], description: "Supported key to send." },
+        },
+        ["pageId", "viewport", "snapshotId", "action"],
+      ),
+      annotations: { untrustedContentHint: true },
+      endpoint: "/api/canvas/interact",
+      method: "POST",
+    }),
+    tool({
+      name: "list_cargo_tasks",
+      title: "List Cargo collaboration tasks",
+      description: "List durable tasks shared by the human and agent, optionally filtered by site, page, or status.",
+      inputSchema: objectSchema({
+        siteId: text("Optional Cargo site ID."), pageId: text("Optional Cargo page ID."),
+        status: { type: "string", enum: ["queued", "working", "review", "completed", "failed"] },
+      }),
+      annotations: { readOnlyHint: true, untrustedContentHint: true },
+      endpoint: (input) => {
+        const query = new URLSearchParams(Object.entries(input).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+        return `/api/tasks${query.size ? `?${query}` : ""}`;
+      },
+    }),
+    tool({
+      name: "create_cargo_task",
+      title: "Create Cargo collaboration task",
+      description: "Queue a durable task, optionally anchored to an exact point on the shared canvas and a recovery checkpoint.",
+      inputSchema: objectSchema({
+        pageId: text("Exact Cargo page ID."), viewport: { type: "string", enum: ["desktop", "mobile"] }, instruction: text("Work to perform."), checkpointId: text("Optional recovery checkpoint ID."),
+        target: { type: "object", properties: { pageId: text("Target page ID."), viewport: { type: "string", enum: ["desktop", "mobile"] }, snapshotId: text("Target snapshot ID."), x: { type: "number", minimum: 0 }, y: { type: "number", minimum: 0 }, label: text("Short target label.") }, required: ["pageId", "viewport", "snapshotId", "x", "y", "label"], additionalProperties: false },
+      }, ["pageId", "viewport", "instruction"]),
+      annotations: { untrustedContentHint: true }, endpoint: "/api/tasks", method: "POST",
+    }),
+    tool({
+      name: "update_cargo_task",
+      title: "Update Cargo collaboration task",
+      description: "Move a shared task through working, review, completed, or failed and attach a concise result.",
+      inputSchema: objectSchema({ taskId: text("Task ID."), status: { type: "string", enum: ["working", "review", "completed", "failed"] }, result: text("Optional result note.") }, ["taskId", "status"]),
+      annotations: { untrustedContentHint: true },
+      endpoint: (input) => `/api/tasks/${encodeURIComponent(String(input.taskId))}/status`, method: "POST",
+      body: ({ status, result }) => ({ status, ...(result === undefined ? {} : { result }) }),
+    }),
+    tool({
+      name: "list_cargo_checkpoints",
+      title: "List Cargo checkpoints",
+      description: "List local visual checkpoints for a site or page, including whether each can be safely restored.",
+      inputSchema: objectSchema({ siteId: text("Optional Cargo site ID."), pageId: text("Optional Cargo page ID.") }),
+      annotations: { readOnlyHint: true, untrustedContentHint: true },
+      endpoint: (input) => {
+        const query = new URLSearchParams(Object.entries(input).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+        return `/api/checkpoints${query.size ? `?${query}` : ""}`;
+      },
+    }),
+    tool({
+      name: "create_cargo_checkpoint",
+      title: "Create Cargo checkpoint",
+      description: "Save current page content and a visual preview before a draft change. This does not publish.",
+      inputSchema: objectSchema({ pageId: text("Exact Cargo page ID."), viewport: { type: "string", enum: ["desktop", "mobile"] }, label: text("Optional checkpoint label.") }, ["pageId", "viewport"]),
+      annotations: { untrustedContentHint: true }, endpoint: "/api/checkpoints", method: "POST",
+    }),
+    tool({
+      name: "restore_cargo_checkpoint",
+      title: "Restore Cargo checkpoint",
+      description: "Restore a safe text-only checkpoint to the unpublished Cargo draft and verify the result. This never publishes.",
+      inputSchema: objectSchema({ checkpointId: text("Exact checkpoint ID.") }, ["checkpointId"]),
+      annotations: { untrustedContentHint: true },
+      endpoint: (input) => `/api/checkpoints/${encodeURIComponent(String(input.checkpointId))}/restore`, method: "POST", body: () => ({}),
+    }),
+    tool({
+      name: "prepare_cargo_publish",
+      title: "Prepare Cargo publication",
+      description: "Capture the exact site, draft version, pending changes, and previews for review. This does not publish. Returns a short-lived confirmation ID.",
+      inputSchema: objectSchema({ siteId: text("Exact selected Cargo site ID.") }, ["siteId"]),
+      annotations: { untrustedContentHint: true },
+      endpoint: "/api/publish/prepare",
+      method: "POST",
+    }),
+  ];
+}
+
+export async function registerWebMcpTools() {
+  if (!document.modelContext?.registerTool) {
+    return { supported: false, registered: 0, cleanup: () => undefined };
+  }
+  const controller = new AbortController();
+  const definitions = toolDefinitions();
+  for (const definition of definitions) {
+    await document.modelContext.registerTool(definition, { signal: controller.signal });
+  }
+  return { supported: true, registered: definitions.length, cleanup: () => controller.abort() };
+}

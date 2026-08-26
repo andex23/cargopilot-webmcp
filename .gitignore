@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.vercel/
+.env*
+.DS_Store
+apps/local-bridge/.data/
+apps/local-bridge/output/
+apps/local-bridge/.playwright-cli/
+apps/local-bridge/node_modules/
+apps/local-bridge/dist/
+.vercel
