@@ -74,6 +74,75 @@ describe("local API publication authority", () => {
     expect(response.status).toBe(403);
   });
 
+  it("lets the extension consent click create a read-only active-tab request", async () => {
+    const { url } = await fixture();
+
+    const response = await fetch(`${url}/api/active-tab/request`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "chrome-extension://cargopilot-test",
+        "X-Cargo-Actor": "human",
+      },
+      body: "{}",
+    });
+    const body = await response.json() as { data?: { request?: { status?: string } } };
+
+    expect(response.status).toBe(200);
+    expect(body.data?.request?.status).toBe("awaiting");
+  });
+
+  it("requires Cargo-origin pairing and extension approval before a verified edit", async () => {
+    const { url } = await fixture();
+    const gatewayOrigin = "https://portfolio.cargo.site";
+    const extensionOrigin = "chrome-extension://cargopilot-test";
+
+    const pair = await fetch(`${url}/api/webmcp/pair`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: gatewayOrigin },
+      body: "{}",
+    });
+    expect(pair.status).toBe(200);
+
+    const enabled = await fetch(`${url}/api/active-tab/actions/session`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: extensionOrigin, "X-Cargo-Actor": "human" },
+      body: JSON.stringify({ gatewayOrigin, sourceUrl: "https://cargo.site/editor", title: "Cargo editor" }),
+    });
+    const enabledBody = await enabled.json() as { data: { session: { id: string; token: string } } };
+    expect(enabled.status).toBe(200);
+
+    const actionResponse = fetch(`${url}/api/webmcp/action`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: gatewayOrigin },
+      body: JSON.stringify({ operation: "set_backdrop", backdrop: "Parallax", idempotencyKey: "backdrop-parallax-001" }),
+    });
+    const next = await fetch(`${url}/api/active-tab/actions/next?sessionId=${enabledBody.data.session.id}`, {
+      headers: { Origin: extensionOrigin, "X-Cargo-Edit-Token": enabledBody.data.session.token },
+    });
+    const nextBody = await next.json() as { data: { id: string } };
+    expect(nextBody.data.id).toBeTruthy();
+
+    const completed = await fetch(`${url}/api/active-tab/actions/${nextBody.data.id}/result`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: extensionOrigin, "X-Cargo-Edit-Token": enabledBody.data.session.token },
+      body: JSON.stringify({
+        sessionId: enabledBody.data.session.id,
+        result: { verified: true, summary: "Backdrop verified.", route: "https://cargo.site/editor", completedAt: new Date().toISOString(), observedValue: "Parallax" },
+      }),
+    });
+    expect(completed.status).toBe(200);
+    const actionBody = await (await actionResponse).json() as { ok: boolean; data: { observedValue: string } };
+    expect(actionBody).toMatchObject({ ok: true, data: { observedValue: "Parallax" } });
+
+    const rejected = await fetch(`${url}/api/webmcp/action`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "https://another.cargo.site" },
+      body: JSON.stringify({ operation: "set_backdrop", backdrop: "Slideshow" }),
+    });
+    expect(rejected.status).toBe(403);
+  });
+
   it("stages images for the shared asset tray but rejects foreign origins", async () => {
     const { url } = await fixture();
     const staged = await fetch(`${url}/api/assets/stage?name=hero.png`, {

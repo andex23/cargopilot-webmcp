@@ -90,6 +90,46 @@ describe("BridgeService publication", () => {
     });
   });
 
+  it("returns a fresh active editor context with content-only visual evidence", async () => {
+    const result = await service.getEditorContext(undefined, "agent");
+
+    expect(result.ok).toBe(true);
+    expect(result.data).toMatchObject({
+      site: { id: "site-1" },
+      page: { id: "page-1", title: "Home" },
+      content: { text: "Hello" },
+      refreshStatus: "fresh",
+      preview: { snapshotId: "editor-context.png", artifactUrl: "/artifacts/editor-context.png" },
+    });
+    expect(result.artifactUrls).toEqual(["/artifacts/editor-context.png"]);
+    expect(service.recentActivity(1)[0]).toMatchObject({
+      action: "get_cargo_editor_context",
+      actor: "agent",
+      pageId: "page-1",
+      snapshotId: "editor-context.png",
+    });
+  });
+
+  it("returns fresh read-only context for the current Cargo screen", async () => {
+    const result = await service.getScreenContext(undefined, "agent");
+
+    expect(result.ok).toBe(true);
+    expect(result.data).toMatchObject({
+      contextId: expect.any(String),
+      screenKind: "site_list",
+      route: "/",
+      visibleText: expect.stringContaining("Test Portfolio"),
+      freshness: { status: "fresh" },
+      preview: { snapshotId: "screen-context.png" },
+    });
+    expect(result.artifactUrls).toEqual(["/artifacts/screen-context.png"]);
+    expect(service.recentActivity(1)[0]).toMatchObject({
+      action: "get_cargo_screen_context",
+      actor: "agent",
+      snapshotId: "screen-context.png",
+    });
+  });
+
   it("records a failed canvas action instead of leaving a permanent started entry", async () => {
     adapter.interactCanvas = async () => {
       throw new BridgeError("STATE_CHANGED", "Cargo focus changed.", "Select the target again.");

@@ -5,8 +5,9 @@ describe("WebMCP tools", () => {
   it("keeps tool metadata concise and unique", () => {
     const tools = toolDefinitions();
     expect(tools.map((tool) => tool.name)).toEqual([
+      "get_cargo_attach_state",
+      "attach_cargo_context",
       "get_cargo_workspace",
-      "open_cargo_session",
       "select_cargo_site",
       "get_cargo_page",
       "apply_cargo_page",
@@ -15,6 +16,8 @@ describe("WebMCP tools", () => {
       "upload_cargo_assets",
       "compose_cargo_page",
       "preview_cargo",
+      "get_cargo_editor_context",
+      "get_cargo_screen_context",
       "interact_cargo_canvas",
       "list_cargo_tasks",
       "create_cargo_task",
@@ -30,6 +33,10 @@ describe("WebMCP tools", () => {
       expect(tool.description.length).toBeLessThanOrEqual(500);
     }
     expect(tools.find((tool) => tool.name === "get_cargo_workspace")?.annotations?.readOnlyHint).toBe(true);
+    expect(tools.find((tool) => tool.name === "get_cargo_attach_state")?.annotations?.readOnlyHint).toBe(true);
+    expect(tools.find((tool) => tool.name === "attach_cargo_context")?.annotations?.readOnlyHint).not.toBe(true);
+    expect(tools.find((tool) => tool.name === "get_cargo_editor_context")?.annotations?.readOnlyHint).toBe(true);
+    expect(tools.find((tool) => tool.name === "get_cargo_screen_context")?.annotations?.readOnlyHint).toBe(true);
     expect(tools.find((tool) => tool.name === "interact_cargo_canvas")?.annotations?.readOnlyHint).not.toBe(true);
     expect(tools.some((tool) => tool.name === "publish_cargo_site")).toBe(false);
   });

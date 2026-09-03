@@ -14,6 +14,66 @@ Implemented and validated locally against an authenticated Cargo 3 test site. Th
 - Browser-origin mutations are restricted to the companion origin. Publication is absent from MCP/WebMCP and requires a same-origin browser commit plus a second companion confirmation dialog. The threat model assumes other processes running as the same local OS user are trusted.
 - Standard MCP and WebMCP expose the same calibrated tool set. Screenshots are returned as resolvable MCP image/resource content rather than bridge-relative paths alone.
 
+### Live Editor Context
+
+The bridge exposes one read-only context refresh for conversational references such as “change this” while the human is working in Cargo:
+
+1. `get_cargo_editor_context` identifies the page already active in the controlled Cargo editor without navigating to another page.
+2. It reads that page's current structured content and assets, captures only the live content region rather than the surrounding browser/editor chrome, and returns the image as MCP image content.
+3. The result is bound to the selected site, active page, current state version, viewport dimensions, snapshot ID, and a new `refreshedAt` timestamp.
+4. A `refreshStatus: "fresh"` indicator means the context and screenshot were captured in the same serialized controller operation. If Cargo has no recognizable active page or content region, the tool fails closed and tells the human to open the intended page.
+
+This is observational only: it does not reload Cargo, change the active page, modify the draft, or publish.
+
+### Session-Wide Screen Context
+
+`get_cargo_screen_context` is the broader read-only context refresh for any authenticated Cargo screen in the bridge-controlled Cargo window: dashboard, site list, site settings, editor, or preview.
+
+- It captures the current viewport without navigating, clicking, typing, reloading, or changing Cargo state.
+- It returns a compact semantic outline of visible headings, buttons, links, and frame text together with a screenshot, sanitized route, recognized screen kind, active site/page when known, and state version.
+- Every result includes a random `contextId`, `freshness.status: "fresh"`, `capturedAt`, and a short `expiresAt`. The context becomes untrusted for later actions after expiry or any state-version mismatch.
+- Unknown or unstable screens are reported honestly. Raw DOM, selectors, cookies, tokens, query strings, and browser storage are never returned.
+- Screen context is evidence for conversation only. Existing mutation tools keep their site/page/snapshot guards, and publication remains unavailable to MCP/WebMCP.
+
+The local bridge can observe only the persistent Cargo browser profile it controls. Browser same-origin isolation prevents a Vercel companion page or local service from reading an unrelated Cargo tab inside ChatGPT's in-app browser or inheriting its cookies.
+
+CargoPilot therefore supports an explicit **active-tab attach** flow for read-only context:
+
+1. In a signed-in Chrome Cargo tab, the human opens the extension and clicks **Share with Codex**. No companion-page request or pairing step is required.
+2. That click creates and consumes an internal short-lived request in one operation, relaying only a sanitized context envelope: Cargo URL without query/hash, title, recognized screen kind, visible semantic text, optional active site/page labels, viewport metadata, and a current screenshot. Cookies, tokens, storage, raw DOM, and selectors are forbidden.
+3. The attached context expires after 15 seconds. A fresh **Share with Codex** click refreshes it.
+4. After sharing, **Point to something** overlays a temporary crosshair. The next click is intercepted before Cargo receives it and adds viewport coordinates, an element rectangle, and bounded semantic role/label to a fresh screenshot. Escape cancels; no selector or raw markup is captured.
+5. `get_cargo_screen_context` and `get_cargo_editor_context` prefer this attached context and mark expired context as stale.
+
+This is a host-mediated handoff, not cross-origin cookie sharing. It works without a second Cargo login when the conversational host can inspect the active tab. A standalone website without that host capability still cannot read another browser tab. CargoPilot does not require or silently launch a separate browser profile.
+
+The standard stdio MCP retains `request_cargo_context`, `attach_cargo_context`, and `get_cargo_attach_state` for browser hosts that cannot run the Chrome extension. This is a transport-level fallback, not a companion-page pairing UX. Inline screenshots are emitted as MCP image content rather than repeated inside structured JSON. The attach tools never create mutation authority.
+
+For a normal signed-in desktop Chrome window, CargoPilot provides the same consent envelope through a minimal Manifest V3 helper extension. The extension has `activeTab`, `scripting`, and loopback-only host access. It runs only after the human clicks **Share with Codex** while a `cargo.site` tab is active; the extension creates its own internal request and attaches in that same action. It captures the visible viewport and a bounded semantic outline, posts them to the loopback bridge, and shows success/failure through its badge. It never reads or transmits cookies, storage, form values, raw DOM, or selectors.
+
+Direct Chrome DevTools Protocol attachment is optional when `CARGO_CHROME_CDP_URL` points to an explicitly enabled debugging endpoint. It is not the default existing-Chrome path: modern Chrome does not expose a debugging endpoint for a normally launched profile, and Chrome 136+ refuses remote-debugging switches against the default data directory. CargoPilot must not copy, unlock, or relaunch the user's default profile to bypass that boundary.
+
+The short-lived attach flow is observational only. Attached context cannot by itself authorize `select_cargo_site`, canvas actions, draft mutations, asset uploads, checkpoint restore, or publication.
+
+### GPT-Browser WebMCP Gateway and Selected-Tab Actions
+
+CargoPilot adds a separate, explicitly enabled selected-tab action session for the operations that have deterministic Cargo postconditions. This is the native WebMCP path for ChatGPT's built-in browser:
+
+1. The human opens the signed-in Cargo editor in desktop Chrome and clicks **Enable verified edits** in the CargoPilot extension. The approval is bound to that exact Cargo tab, expires after 30 minutes, and can be stopped at any time.
+2. A top-level Cargo page or CargoPilot companion in ChatGPT's built-in browser registers imperative tools with `document.modelContext`. Cargo's Custom HTML can load the standalone CargoPilot WebMCP module on a user-owned published site; iframe registration is not used.
+3. One WebMCP tool call posts a narrow semantic action to the loopback bridge. The bridge accepts action creation only from configured companion or Cargo origins and will not execute it without a live extension-approved edit session.
+4. The extension receives the action over a low-latency long poll, executes a deterministic recipe in the approved tab, and returns its observed postcondition. The bridge returns success only when the extension reports a matching route, target, and resulting value.
+5. Commands are idempotent and serialized. A stale target, changed route, expired edit session, missing control, or unverifiable result fails closed with a recovery instruction.
+
+The initial selected-tab action surface is deliberately narrow:
+
+- `replace_text` changes the human-pointed editable text only when the current text still matches an optional expected value.
+- `set_backdrop` opens Cargo's visible Backdrop control, chooses an exact visible option name, and verifies that Cargo exposes the selected option afterward.
+
+No selected-tab action may upload files, run arbitrary JavaScript supplied by an agent, access cookies or storage, modify account/domain/collaborator settings, or publish. Publication remains available only through the existing companion review and second human confirmation.
+
+The standalone WebMCP loader registers high-level tools rather than generic clicks. Pointing creates an opaque target reference stored in the page and extension session; selectors and raw DOM are never sent to the bridge or agent. Tool results include action ID, status, summary, observed value, route, completion time, and verification evidence.
+
 ### Collaborative Workflow Extension
 
 The next release adds one continuous visual workflow rather than separate utility screens:
@@ -80,7 +140,7 @@ Cargo Agent Bridge is a local shared workspace backed by one Cargo controller. I
 - a standard local MCP server over stdio for MCP-capable hosts such as Codex;
 - browser-native WebMCP site tools through `document.modelContext` where the host supports them.
 
-Both entry points delegate to the same local bridge API and dedicated persistent Cargo browser profile. The companion UI is the human surface for that same state; it is not a second copy of the document.
+Both entry points delegate to the same local bridge API and explicit selected-tab context contract. The companion UI is the human consent and shared-state surface; it is not a second copy of the document and does not inherit Cargo cookies.
 
 ### WebMCP Challenge Product Loop
 
@@ -136,8 +196,8 @@ The companion page shows:
 1. The user starts Cargo Agent Bridge locally.
 2. The user opens the companion page in ChatGPT's built-in browser.
 3. The bridge registers its WebMCP tools.
-4. The user launches the dedicated Cargo browser profile.
-5. If needed, the user signs into Cargo directly in that browser. The bridge never receives or stores the password.
+4. In Chrome, the user selects the already signed-in Cargo dashboard or editor tab, opens the CargoPilot extension, reviews the disclosure, and clicks **Share with Codex**.
+5. In ChatGPT's in-app browser, where Chrome extensions cannot be installed, the host-mediated `request_cargo_context` / `attach_cargo_context` path is used only when that browser host exposes selected-tab context. Otherwise the UI reports the capability unavailable.
 
 ### Inspect and Edit
 
@@ -150,11 +210,11 @@ The companion page shows:
 
 ### Work Together in the Canvas
 
-1. The human selects a page and clicks its live Cargo canvas.
-2. Pointer, drag, text, and supported key actions are forwarded to the matching safe content coordinates in the dedicated Cargo editor; editor chrome and publication controls are excluded.
-3. The agent can inspect the same current canvas and use either structured page tools or `interact_cargo_canvas` against the same page, viewport, and draft version.
-4. Every successful human or agent mutation enters the same audit stream and invalidates stale publication confirmations.
-5. The companion refreshes the selected page and canvas when an external MCP/WebMCP mutation completes.
+1. The human keeps working in the real selected Cargo dashboard or editor tab.
+2. The human explicitly attaches the visible tab through the Chrome extension; the agent receives a short-lived screenshot and semantic outline.
+3. The agent can resolve conversational references such as “this image” or “the section here” and propose a narrowly scoped change.
+4. The attached context never authorizes a pointer, keyboard, upload, draft, or publication action.
+5. A future selected-tab mutation adapter must show the exact proposed action, require a separate human approval, and verify the Cargo postcondition before the corresponding write tool can be re-enabled.
 
 ### Revise and Publish
 
@@ -198,10 +258,10 @@ The first release excludes billing, subscriptions, payment methods, permanent ac
 
 ### Inspect Cargo
 
-1. Start or reconnect the dedicated Cargo browser session.
-2. Discover available Cargo 3 sites.
-3. Select a site.
-4. Inspect its page tree, draft state, and relevant page details.
+1. Start the local CargoPilot bridge.
+2. Select an already signed-in Cargo dashboard or editor tab in Chrome.
+3. Create a short-lived request in CargoPilot and approve the selected tab in the extension popup.
+4. Inspect the fresh visible context; repeat the explicit attach when it expires or the user changes screens.
 
 This flow needs UI because site selection, hierarchy, status, and screenshots are easier to understand visually. The companion workspace renders the current connection, selected site, page tree, and latest preview while returning a compact structured result to the agent.
 
@@ -232,19 +292,19 @@ This flow needs UI because publication is consequential and visual comparison ma
 1. **Companion web client** — A single accessible workspace for human canvas interaction, connection, site, page, activity, preview, and confirmation state. It also registers WebMCP tools when supported.
 2. **Local MCP server** — Exposes the bridge tools over stdio to MCP hosts and forwards validated calls to the local bridge API.
 3. **Local bridge server** — Serves the companion client and JSON API, validates inputs, serializes mutations, manages confirmations, writes a sanitized audit log, and exposes generated screenshots.
-4. **Cargo controller** — Owns the persistent Playwright browser context and session lifecycle.
-5. **Cargo 3 adapter** — Encapsulates Cargo-specific locators, safe canvas input, and verified operations behind a typed interface.
+4. **Chrome selected-tab connector** — Uses Manifest V3 `activeTab` and `scripting` only after a user click; captures the visible viewport without reading browser credentials or storage.
+5. **Cargo 3 context adapter** — Recognizes dashboard, editor, settings, and preview context from a bounded semantic envelope. Legacy Playwright write code is not part of the default active-tab connection.
 6. **Artifact store** — Stores screenshots, non-secret action metadata, and short-lived confirmation records under local application data.
 
 ### Browser Sessions
 
-The ChatGPT built-in browser and Cargo automation browser are intentionally separate:
+Chrome and ChatGPT's in-app browser are separate capabilities:
 
-- The built-in browser opens the companion page and discovers its WebMCP tools.
-- The controller launches a dedicated visible Chromium profile for Cargo.
-- The user enters credentials only in the Cargo browser.
-- The companion client communicates only with its same-origin local server.
-- The server never returns cookies, tokens, passwords, or raw browser storage.
+- Chrome uses the Manifest V3 CargoPilot extension with `activeTab`, `scripting`, and loopback-only host access. The user explicitly selects and attaches one already signed-in Cargo tab.
+- ChatGPT's in-app browser cannot install Chrome extensions. It may use the browser-host handoff only if the host can inspect the selected tab; lack of that capability is shown as unavailable, not emulated.
+- The companion client communicates with the loopback bridge but cannot read Cargo cross-origin or inherit its cookies.
+- The server never returns cookies, tokens, passwords, form values, raw DOM, selectors, query strings, or browser storage.
+- No separate or hidden Cargo browser profile is required by the active-tab product flow.
 
 ### Companion Workspace
 
@@ -305,14 +365,6 @@ Raw DOM, selectors, internal Cargo routes, authentication data, and stack traces
 - **Local API:** observational reads use `GET /api/workspace`; explicit browser reload uses origin-protected `POST /api/workspace/refresh`.
 - **View behavior:** Refreshes the site rail with the complete small workspace snapshot.
 
-### `open_cargo_session`
-
-- **Purpose:** Launch or focus the dedicated visible Cargo browser so the user can sign in directly.
-- **Input:** `{ destination?: "workspace" | "selected_site" }`
-- **Output:** `{ launched, focused, authenticated }`
-- **Annotations:** Not read-only because it changes local browser state.
-- **Local API:** `POST /api/session/open`
-
 ### `select_cargo_site`
 
 - **Purpose:** Select one Cargo site as the mutation boundary.
@@ -346,6 +398,24 @@ Raw DOM, selectors, internal Cargo routes, authentication data, and stack traces
 - **Annotations:** `readOnlyHint: true`, `untrustedContentHint: true`
 - **Local API:** `POST /api/preview`
 - **View behavior:** Updates the review area with labeled screenshots.
+
+### `get_cargo_editor_context`
+
+- **Purpose:** Return the current active Cargo page, visible editor content, assets, and a fresh content-region screenshot so the agent can resolve “this” and similar references.
+- **Input:** `{}`
+- **Output:** `{ site, page, content, assets[], preview, stateVersion, refreshStatus: "fresh", refreshedAt }`
+- **Annotations:** `readOnlyHint: true`, `untrustedContentHint: true`
+- **Local API:** `GET /api/editor/context`
+- **Constraint:** Captures only the page already active in Cargo; it never navigates or changes the draft.
+
+### `get_cargo_screen_context`
+
+- **Purpose:** Capture trustworthy current context for whatever authenticated Cargo screen is visible in the bridge-controlled browser.
+- **Input:** `{}`
+- **Output:** `{ contextId, screenKind, route, title, visibleText, headings[], actions[], links[], site?, page?, preview, stateVersion, freshness: { status: "fresh", capturedAt, expiresAt } }`
+- **Annotations:** `readOnlyHint: true`, `untrustedContentHint: true`
+- **Local API:** `GET /api/screen/context`
+- **Constraint:** Never navigates or mutates. Results expire quickly and cannot authorize a write.
 
 ### `prepare_cargo_publish`
 
@@ -419,18 +489,18 @@ Every recoverable error includes one actionable recovery instruction. Diagnostic
 
 ### Authentication
 
-- Authentication happens directly on Cargo in a dedicated persistent browser profile.
-- Passwords are never requested, logged, transmitted, or stored by the bridge.
-- Session cookies remain in the dedicated local browser profile.
-- The status tool may report whether the session appears authenticated but must not expose cookie contents or authentication tokens.
+- Authentication happens directly in the user's selected Cargo tab before attachment.
+- Passwords are never requested, logged, transmitted, copied, or stored by the bridge or extension.
+- Session cookies remain in the user's browser and are never read by CargoPilot.
+- The extension shares only explicit, short-lived visible context after a user click.
 
 ### Runtime
 
 - Local-first macOS application/service.
-- TypeScript implementation.
-- Browser automation through Playwright using a persistent Chromium profile.
-- Companion UI served locally and opened in ChatGPT's built-in browser.
-- WebMCP feature detection with a useful fallback/testing mode when the native API is unavailable.
+- TypeScript implementation plus a Manifest V3 Chrome extension.
+- The default context connector is an explicit user-selected Chrome tab; Playwright's persistent profile is legacy implementation code, not a required product dependency.
+- Companion UI served locally and optionally opened in ChatGPT's built-in browser.
+- WebMCP feature detection with an honest unavailable state when the host cannot supply selected-tab context.
 
 ## Safety and Permissions
 
@@ -473,14 +543,12 @@ Every recoverable error includes one actionable recovery instruction. Diagnostic
 
 ### Authenticated Smoke Test
 
-- Launch the dedicated browser profile.
-- Confirm Cargo authentication without inspecting secrets.
-- List real sites and select an explicitly approved test site.
-- Inspect a real page.
-- Make a reversible draft-only change.
-- Verify the change through Cargo and desktop/mobile previews.
-- Revert or discard the test change.
-- Do not publish during smoke testing unless separately approved.
+- Use a normal Chrome tab where the user is already signed in to Cargo.
+- Select the Cargo dashboard and attach it through the extension popup.
+- Verify a fresh screenshot, recognized screen kind, semantic outline, sanitized route, and 15-second expiry.
+- Repeat against an editor tab without clicking, typing, uploading, or publishing.
+- Verify stale/unavailable states fail closed and name the recovery action.
+- Do not make or publish Cargo changes during connector smoke testing.
 
 ## Constraints and Risks
 
@@ -496,12 +564,11 @@ Every recoverable error includes one actionable recovery instruction. Diagnostic
 The initial release is successful when:
 
 1. ChatGPT's built-in browser discovers the companion page's WebMCP tools.
-2. The bridge connects to a locally authenticated Cargo 3 session without handling credentials.
+2. The extension attaches one user-selected, already authenticated Cargo 3 tab without handling credentials or another profile.
 3. It can list sites and pages and reports draft/live state only when Cargo exposes a verified signal; otherwise it says the status is unavailable.
-4. It can create, rename, or revise page text in draft and lets a human and agent use the same snapshot-bound canvas.
-5. It returns verified desktop and mobile previews.
-6. It cannot publish, discard, or delete without explicit confirmation.
-7. A separately approved publication is verified against the live Cargo URL.
+4. It returns fresh read-only dashboard/editor context and clearly reports stale or unavailable state.
+5. It cannot mutate, upload, restore, or publish from attached context.
+6. Any future mutation capability remains disabled until it has a separate visible approval and verified postcondition.
 
 ## Deferred Work
 

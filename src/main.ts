@@ -12,6 +12,7 @@ import type {
   WorkspaceSnapshot,
 } from "./types";
 import { api, ApiError, bridgeFetch, requiresLocalBridgePermission } from "./api";
+import { getCargoAttachState, type CargoAttachState } from "./attach";
 import "./style.css";
 import { registerWebMcpTools } from "./webmcp";
 
@@ -40,6 +41,12 @@ type AppState = {
   selectedTarget?: CanvasTarget;
   compareCheckpointId?: string;
   bridgeState: "waiting" | "connecting" | "connected" | "failed";
+  attach: CargoAttachState;
+  contextFreshness?: {
+    screenKind: string;
+    capturedAt: string;
+    expiresAt: string;
+  };
 };
 
 const state: AppState = {
@@ -54,6 +61,7 @@ const state: AppState = {
   createOpen: false,
   webmcp: { supported: false, registered: 0 },
   bridgeState: requiresLocalBridgePermission ? "waiting" : "connecting",
+  attach: getCargoAttachState(),
 };
 
 const app = document.querySelector<HTMLDivElement>("#app");
@@ -82,18 +90,17 @@ app.innerHTML = `
       <div class="top-actions">
         <span id="save-state" class="save-state"><i></i>Reading Cargo</span>
         <button id="sync" class="quiet-button" type="button">Sync</button>
-        <button id="open-session" class="quiet-button strong" type="button">Open Cargo</button>
       </div>
     </header>
 
     <section id="notice" class="notice" hidden aria-live="polite"></section>
 
     <section class="install-strip" aria-label="CargoPilot connection instructions">
-      <div><span>PUBLIC COMPANION</span><strong id="bridge-message">Install the local MCP, then connect it here.</strong></div>
-      <p>Your Cargo login and drafts stay on your computer. Chrome will ask before this secure page can reach your local connector.</p>
+      <div><span>ACTIVE TAB CONNECTION</span><strong id="bridge-message">Use the Cargo tab where you are already signed in.</strong></div>
+      <p>Sharing is explicit and short-lived. The agent receives the visible screen—not cookies, passwords, storage, raw DOM, or selectors.</p>
       <div class="install-actions">
-        <button id="connect-local" type="button">Connect local MCP</button>
-        <a href="https://github.com/andex23/cargopilot-webmcp#install" target="_blank" rel="noreferrer">Install ↗</a>
+        <button id="connect-local" type="button">Connect local bridge</button>
+        <a href="/cargopilot-chrome-extension.zip" download>Download Chrome connector ↓</a>
       </div>
     </section>
 
@@ -261,7 +268,6 @@ const ui = {
   agentState: element<HTMLElement>("#agent-state"),
   saveState: element<HTMLElement>("#save-state"),
   sync: element<HTMLButtonElement>("#sync"),
-  openSession: element<HTMLButtonElement>("#open-session"),
   connectLocal: element<HTMLButtonElement>("#connect-local"),
   bridgeMessage: element<HTMLElement>("#bridge-message"),
   newPage: element<HTMLButtonElement>("#new-page"),
@@ -358,7 +364,31 @@ function setBusy(label?: string) {
   state.busy = label;
   ui.canvasLoading.hidden = !label;
   ui.saveState.className = `save-state ${label ? "working" : ""}`;
-  ui.saveState.innerHTML = `<i></i>${escapeHtml(label ?? (state.workspace?.authenticated ? "Synced with Cargo" : "Cargo not connected"))}`;
+  const attached = getCargoAttachState().context;
+  const idle = attached?.freshness === "fresh"
+    ? `Active ${attached.screenKind.replaceAll("_", " ")} attached read-only`
+    : attached ? "Attached context stale — share again" : state.workspace?.authenticated ? "Synced with Cargo automation" : "Cargo context unavailable";
+  ui.saveState.innerHTML = `<i></i>${escapeHtml(label ?? idle)}`;
+}
+
+function renderContextFreshness() {
+  if (state.busy) return;
+  const context = state.contextFreshness;
+  if (!context) {
+    if (state.bridgeState === "failed") {
+      ui.saveState.className = "save-state unavailable";
+      ui.saveState.innerHTML = "<i></i>Context unavailable";
+    }
+    return;
+  }
+  const screen = context.screenKind.replaceAll("_", " ");
+  if (Date.now() >= Date.parse(context.expiresAt)) {
+    ui.saveState.className = "save-state stale";
+    ui.saveState.innerHTML = `<i></i>${escapeHtml(screen)} context stale — refresh`;
+    return;
+  }
+  ui.saveState.className = "save-state";
+  ui.saveState.innerHTML = `<i></i>${escapeHtml(screen)} context fresh · ${escapeHtml(formatTime(context.capturedAt))}`;
 }
 
 function showError(error: unknown) {
@@ -402,7 +432,9 @@ function positionTargetMarker() {
 }
 
 function render() {
+  state.attach = getCargoAttachState();
   const workspace = state.workspace;
+  const attached = state.attach.context;
   const connected = workspace?.connected === true;
   const authenticated = workspace?.authenticated === true;
   const sites = workspace?.sites ?? [];
@@ -422,24 +454,24 @@ function render() {
         : "Connect local MCP";
   ui.connectLocal.classList.toggle("connected", bridgeConnected);
   ui.bridgeMessage.textContent = bridgeConnected
-    ? "Connected to your private CargoPilot workspace."
-    : "Install the local MCP, then connect it here.";
+    ? "Local bridge connected. Use Share with Codex in the CargoPilot Chrome extension."
+    : attached?.freshness === "fresh"
+      ? `Active Cargo ${attached.screenKind.replaceAll("_", " ")} attached read-only.`
+      : "Use the Cargo tab where you are already signed in.";
 
   ui.siteSelect.innerHTML = `<option value="">${sites.length ? "Select a site" : "No sites available"}</option>${sites
     .map((site) => `<option value="${escapeHtml(site.id)}" ${site.id === selectedSiteId ? "selected" : ""}>${escapeHtml(site.name)}</option>`)
     .join("")}`;
   ui.siteSelect.disabled = !authenticated || sites.length === 0 || Boolean(state.busy);
-  ui.currentPageLabel.textContent = selectedPage?.title ?? "Select a page";
+  ui.currentPageLabel.textContent = selectedPage?.title ?? attached?.title ?? "Select a page";
   ui.agentState.textContent = bridgeConnected
     ? state.webmcp.supported ? `${state.webmcp.registered} tools live` : "Bridge connected"
     : "Waiting for local MCP";
   ui.connectionDot.className = `connection-dot ${authenticated ? "online" : connected ? "waiting" : ""}`;
-  ui.connectionLabel.textContent = authenticated ? "Cargo connected" : connected ? "Sign in to Cargo" : "Cargo disconnected";
+  ui.connectionLabel.textContent = attached?.freshness === "fresh" ? "Chrome tab attached read-only" : authenticated ? "Legacy controller connected" : "Chrome tab not attached";
   ui.toolStatus.textContent = bridgeConnected
     ? state.webmcp.supported ? `${state.webmcp.registered} agent tools available` : "Local bridge available"
     : "Connect the local MCP above";
-  ui.openSession.textContent = connected ? "Focus Cargo" : "Open Cargo";
-  ui.openSession.disabled = !bridgeConnected || Boolean(state.busy);
   ui.sync.disabled = !bridgeConnected || Boolean(state.busy);
 
   const query = ui.pageSearch.value.trim().toLowerCase();
@@ -948,19 +980,6 @@ ui.canvasKeyboard.addEventListener("keydown", (event) => {
   void queueCanvasInteraction({ action: "key", key: event.key as (typeof supported)[number] });
 });
 
-ui.openSession.addEventListener("click", async () => {
-  clearNotice();
-  setBusy("Opening Cargo…");
-  try {
-    await api("/api/session/open", { method: "POST", body: { destination: "workspace" }, actor: "human" });
-  } catch (error) {
-    showError(error);
-  } finally {
-    setBusy();
-    await refresh();
-  }
-});
-
 ui.connectLocal.addEventListener("click", () => void connectLocalBridge());
 
 ui.sync.addEventListener("click", async () => {
@@ -1348,7 +1367,7 @@ ui.confirmPublish.addEventListener("click", async () => {
 window.addEventListener("cargo-bridge:result", async (event) => {
   const detail = (event as CustomEvent).detail as {
     tool?: string;
-    result?: { data?: { page?: CargoPage; pageId?: string; preview?: PreviewArtifact; previews?: PreviewArtifact[] } };
+    result?: { data?: { page?: CargoPage; pageId?: string; preview?: PreviewArtifact; previews?: PreviewArtifact[]; refreshStatus?: string; refreshedAt?: string; screenKind?: string; freshness?: { status?: string; capturedAt?: string; expiresAt?: string } } };
   };
   if (detail.result?.data?.previews) state.previews = detail.result.data.previews;
   if (detail.result?.data?.preview) {
@@ -1358,8 +1377,50 @@ window.addEventListener("cargo-bridge:result", async (event) => {
     if (detail.result.data.pageId) state.selectedPageId = detail.result.data.pageId;
     render();
   }
+  if (detail.tool === "attach_cargo_context") {
+    state.attach = getCargoAttachState();
+    const capturedAt = detail.result?.data?.freshness?.capturedAt;
+    const expiresAt = detail.result?.data?.freshness?.expiresAt;
+    const screenKind = detail.result?.data?.screenKind ?? "screen";
+    if (capturedAt && expiresAt) {
+      state.contextFreshness = { screenKind, capturedAt, expiresAt };
+    }
+    showSuccess("The agent attached fresh read-only context from your active Cargo tab. No second Cargo login was used.");
+    render();
+    renderContextFreshness();
+    return;
+  }
+  if (
+    detail.tool === "get_cargo_editor_context" &&
+    detail.result?.data?.refreshStatus === "fresh" &&
+    detail.result.data.refreshedAt
+  ) {
+    const capturedAt = detail.result.data.refreshedAt;
+    state.contextFreshness = {
+      screenKind: "editor",
+      capturedAt,
+      expiresAt: new Date(Date.parse(capturedAt) + 15_000).toISOString(),
+    };
+    renderContextFreshness();
+    showSuccess("The agent received a fresh read-only snapshot of the active Cargo page.");
+  }
+  if (
+    detail.tool === "get_cargo_screen_context" &&
+    detail.result?.data?.freshness?.status === "fresh" &&
+    detail.result.data.freshness.capturedAt &&
+    detail.result.data.freshness.expiresAt
+  ) {
+    const screen = detail.result.data.screenKind?.replaceAll("_", " ") ?? "screen";
+    state.contextFreshness = {
+      screenKind: detail.result.data.screenKind ?? "screen",
+      capturedAt: detail.result.data.freshness.capturedAt,
+      expiresAt: detail.result.data.freshness.expiresAt,
+    };
+    renderContextFreshness();
+    showSuccess(`The agent received fresh read-only context for the current Cargo ${screen}.`);
+  }
   await refresh(false, true);
-  if (detail.tool === "interact_cargo_canvas" || detail.tool === "preview_cargo") return;
+  if (["interact_cargo_canvas", "preview_cargo", "get_cargo_editor_context", "get_cargo_screen_context"].includes(detail.tool ?? "")) return;
   if (["list_cargo_tasks", "create_cargo_task", "update_cargo_task", "list_cargo_checkpoints", "create_cargo_checkpoint"].includes(detail.tool ?? "")) {
     await refreshCollaboration();
     render();
@@ -1386,5 +1447,7 @@ if (!requiresLocalBridgePermission) {
 }
 
 window.setInterval(() => {
+  state.attach = getCargoAttachState();
+  renderContextFreshness();
   if (state.bridgeState === "connected" && !state.busy && !document.hidden) void refresh(false, true);
 }, 5_000);

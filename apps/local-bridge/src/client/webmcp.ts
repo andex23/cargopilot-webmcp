@@ -1,6 +1,13 @@
 /// <reference path="./webmcp.d.ts" />
 
 import { api } from "./api";
+import {
+  attachCargoContext,
+  getAttachedEditorContext,
+  getAttachedScreenContext,
+  getCargoAttachState,
+  type CargoAttachInput,
+} from "./attach";
 
 const objectSchema = (properties: Record<string, unknown>, required: string[] = []) => ({
   type: "object",
@@ -14,9 +21,10 @@ const text = (description: string) => ({ type: "string", description });
 export function toolDefinitions(): WebMcpTool[] {
   const tool = (
     definition: Omit<WebMcpTool, "execute"> & {
-      endpoint: string | ((input: Record<string, unknown>) => string);
+      endpoint?: string | ((input: Record<string, unknown>) => string);
       method?: "GET" | "POST" | ((input: Record<string, unknown>) => "GET" | "POST");
       body?: (input: Record<string, unknown>) => unknown;
+      run?: (input: Record<string, unknown>, signal: AbortSignal) => Promise<unknown> | unknown;
     },
   ): WebMcpTool => ({
     name: definition.name,
@@ -25,20 +33,78 @@ export function toolDefinitions(): WebMcpTool[] {
     inputSchema: definition.inputSchema,
     annotations: definition.annotations,
     async execute(input, options) {
-      const endpoint = typeof definition.endpoint === "function" ? definition.endpoint(input) : definition.endpoint;
-      const method = typeof definition.method === "function" ? definition.method(input) : definition.method;
-      const result = await api(endpoint, {
-        method,
-        ...(method === "POST" ? { body: definition.body?.(input) ?? input } : {}),
-        signal: options.signal,
-        actor: "agent",
-      });
+      const result = definition.run
+        ? await definition.run(input, options.signal)
+        : await (async () => {
+            const endpoint = typeof definition.endpoint === "function" ? definition.endpoint(input) : definition.endpoint;
+            if (!endpoint) throw new Error(`Missing endpoint for ${definition.name}.`);
+            const method = typeof definition.method === "function" ? definition.method(input) : definition.method;
+            return api(endpoint, { method, ...(method === "POST" ? { body: definition.body?.(input) ?? input } : {}), signal: options.signal, actor: "agent" });
+          })();
       window.dispatchEvent(new CustomEvent("cargo-bridge:result", { detail: { tool: definition.name, result } }));
       return result;
     },
   });
 
   return [
+    tool({
+      name: "get_cargo_attach_state",
+      title: "Check active Cargo tab sharing",
+      description: "Read the current user-approved active-tab sharing and freshness state. The Chrome extension handles its short-lived request internally from the explicit Share with Codex click; this never reads cookies or changes Cargo.",
+      inputSchema: objectSchema({}),
+      annotations: { readOnlyHint: true, untrustedContentHint: true },
+      run: async () => {
+        const local = getCargoAttachState();
+        try {
+          const bridge = await api<{ request?: unknown; context?: unknown }>("/api/active-tab", { actor: "agent" });
+          if (bridge.data?.request || bridge.data?.context) return bridge;
+        } catch {
+          // A deployed companion may not have loopback permission; host-mediated attach remains available.
+        }
+        return { ok: true, summary: "Active Cargo tab sharing state.", data: local };
+      },
+    }),
+    tool({
+      name: "attach_cargo_context",
+      title: "Attach active Cargo tab context",
+      description: "After the human clicks Share active Cargo tab, relay a sanitized current screenshot and semantic outline from the browser-host Cargo tab. Never include cookies, tokens, storage, raw DOM, or selectors.",
+      inputSchema: objectSchema({
+        requestId: text("Exact live consent request ID from get_cargo_attach_state."),
+        sourceUrl: text("Current cargo.site URL. Query and hash are discarded."),
+        title: text("Current Cargo tab title."),
+        screenKind: { type: "string", enum: ["dashboard", "site_list", "settings", "editor", "preview", "unknown"], description: "Recognized visible Cargo screen." },
+        visibleText: text("Sanitized visible text from the current viewport."),
+        headings: { type: "array", items: { type: "string" }, maxItems: 40 },
+        actions: { type: "array", items: { type: "string" }, maxItems: 40 },
+        links: { type: "array", items: { type: "string" }, maxItems: 40 },
+        screenshotDataUrl: text("Current PNG, JPEG, or WebP viewport screenshot as a data URL."),
+        capturedAt: text("ISO timestamp created with this snapshot."),
+        viewport: { type: "object", properties: { width: { type: "number", minimum: 200, maximum: 5000 }, height: { type: "number", minimum: 200, maximum: 5000 } }, required: ["width", "height"], additionalProperties: false },
+        siteName: text("Optional visible Cargo site name."),
+        pageTitle: text("Optional visible Cargo page title."),
+        target: {
+          type: "object",
+          description: "Optional user-pointed target tied to this exact viewport; contains coordinates and bounded accessible text, never a selector or raw DOM.",
+          properties: {
+            targetId: text("Opaque target reference created by the CargoPilot point overlay."),
+            x: { type: "number" }, y: { type: "number" }, normalizedX: { type: "number" }, normalizedY: { type: "number" },
+            rect: { type: "object", properties: { x: { type: "number" }, y: { type: "number" }, width: { type: "number" }, height: { type: "number" } }, required: ["x", "y", "width", "height"], additionalProperties: false },
+            role: text("Bounded semantic role."), label: text("Bounded visible or accessible label."),
+          },
+          required: ["x", "y", "normalizedX", "normalizedY", "rect", "role", "label"],
+          additionalProperties: false,
+        },
+      }, ["requestId", "sourceUrl", "title", "screenKind", "visibleText", "headings", "actions", "links", "screenshotDataUrl", "capturedAt", "viewport"]),
+      annotations: { untrustedContentHint: true },
+      run: async (input, signal) => {
+        try {
+          return attachCargoContext(input as unknown as CargoAttachInput);
+        } catch (error) {
+          if (!(error instanceof Error) || !/matching (?:live|internal) share request/i.test(error.message)) throw error;
+          return api("/api/active-tab/context", { method: "POST", body: input, signal, actor: "agent" });
+        }
+      },
+    }),
     tool({
       name: "get_cargo_workspace",
       title: "Inspect Cargo workspace",
@@ -47,14 +113,6 @@ export function toolDefinitions(): WebMcpTool[] {
       annotations: { readOnlyHint: true, untrustedContentHint: true },
       endpoint: (input) => input.refresh === true ? "/api/workspace/refresh" : "/api/workspace",
       method: (input) => input.refresh === true ? "POST" : "GET",
-    }),
-    tool({
-      name: "open_cargo_session",
-      title: "Open Cargo browser",
-      description: "Launch or focus the dedicated visible Cargo browser. The user signs in directly there; never request their password in chat.",
-      inputSchema: objectSchema({ destination: { type: "string", enum: ["workspace", "selected_site"], description: "Where to open Cargo." } }),
-      endpoint: "/api/session/open",
-      method: "POST",
     }),
     tool({
       name: "select_cargo_site",
@@ -144,6 +202,22 @@ export function toolDefinitions(): WebMcpTool[] {
       annotations: { readOnlyHint: true, untrustedContentHint: true },
       endpoint: "/api/preview",
       method: "POST",
+    }),
+    tool({
+      name: "get_cargo_editor_context",
+      title: "Refresh active Cargo editor context",
+      description: "Return fresh read-only context for the user-attached Cargo editor tab, falling back to the optional local automation browser. This never navigates or edits.",
+      inputSchema: objectSchema({}),
+      annotations: { readOnlyHint: true, untrustedContentHint: true },
+      run: async (_input, signal) => getAttachedEditorContext() ?? api("/api/editor/context", { signal, actor: "agent" }),
+    }),
+    tool({
+      name: "get_cargo_screen_context",
+      title: "Refresh current Cargo screen",
+      description: "Return the user-attached active Cargo tab snapshot and semantic outline, falling back to the optional local automation browser. Includes short-lived freshness and never navigates or edits.",
+      inputSchema: objectSchema({}),
+      annotations: { readOnlyHint: true, untrustedContentHint: true },
+      run: async (_input, signal) => getAttachedScreenContext() ?? api("/api/screen/context", { signal, actor: "agent" }),
     }),
     tool({
       name: "interact_cargo_canvas",

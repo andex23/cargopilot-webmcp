@@ -26,6 +26,10 @@ import {
   restoreCheckpointSchema,
   uploadAssetsSchema,
   uploadStagedAssetsSchema,
+  activeTabContextSchema,
+  activeTabEditSessionSchema,
+  activeTabActionSchema,
+  activeTabActionResultSchema,
 } from "./schemas.js";
 
 function signalFor(request: Request) {
@@ -41,39 +45,47 @@ function actorFor(request: Request): "human" | "agent" {
 export function createApp(service: BridgeService, artifacts: ArtifactStore, staging: AssetStagingStore, production = false) {
   const app = express();
   const configuredPort = Number(process.env.PORT ?? 3210);
+  const publicCompanionOrigin = process.env.CARGO_BRIDGE_PUBLIC_ORIGIN ?? "https://cargopilot-webmcp.vercel.app";
   const allowedBrowserOrigins = new Set([
     `http://127.0.0.1:${configuredPort}`,
     "http://127.0.0.1:3211",
-    "http://127.0.0.1:5173",
     `http://localhost:${configuredPort}`,
     "http://localhost:3211",
-    "http://localhost:5173",
-    "https://cargopilot-webmcp.vercel.app",
-    "https://cargopilot.vercel.app",
-    ...(process.env.CARGO_BRIDGE_ALLOWED_ORIGINS ?? "").split(",").map((origin) => origin.trim()).filter(Boolean),
+    publicCompanionOrigin,
   ]);
   app.disable("x-powered-by");
-  app.use(express.json({ limit: "2mb" }));
+  app.use(express.json({ limit: "6mb" }));
   app.use((request, response, next) => {
     const origin = request.get("origin");
-    if (origin && allowedBrowserOrigins.has(origin)) {
+    const extensionAttach = Boolean(origin?.startsWith("chrome-extension://") && request.path.startsWith("/api/active-tab"));
+    const webMcpCargoGateway = (() => {
+      if (!origin || !request.path.startsWith("/api/webmcp/")) return false;
+      try {
+        const url = new URL(origin);
+        const host = url.hostname.toLowerCase();
+        return url.protocol === "https:" && (host === "cargo.site" || host.endsWith(".cargo.site"));
+      } catch {
+        return false;
+      }
+    })();
+    const allowedOrigin = Boolean(origin && (allowedBrowserOrigins.has(origin) || extensionAttach || webMcpCargoGateway));
+    if (allowedOrigin && origin) {
       response.setHeader("Access-Control-Allow-Origin", origin);
       response.setHeader("Vary", "Origin");
-      response.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-      response.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Cargo-Actor, X-Cargo-Human-Approval");
+      response.setHeader("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS");
+      response.setHeader(
+        "Access-Control-Allow-Headers",
+        "Content-Type, X-Cargo-Actor, X-Cargo-Human-Approval, X-Cargo-Remote-Sync, X-Cargo-Edit-Token",
+      );
       if (request.get("access-control-request-private-network") === "true") {
         response.setHeader("Access-Control-Allow-Private-Network", "true");
       }
     }
     if (request.method === "OPTIONS") {
-      response.sendStatus(origin && allowedBrowserOrigins.has(origin) ? 204 : 403);
+      response.sendStatus(allowedOrigin ? 204 : 403);
       return;
     }
-    next();
-  });
-  app.use((request, _response, next) => {
-    const origin = request.get("origin");
-    if (request.method !== "GET" && request.method !== "HEAD" && origin && !allowedBrowserOrigins.has(origin)) {
+    if (request.method !== "GET" && request.method !== "HEAD" && origin && !allowedOrigin) {
       next(new BridgeError(
         "CONFIRMATION_REQUIRED",
         "The local Cargo bridge rejected a request from another browser origin.",
@@ -94,6 +106,93 @@ export function createApp(service: BridgeService, artifacts: ArtifactStore, stag
 
   app.get("/api/health", (_request, response) => {
     response.json({ ok: true, name: "cargo-agent-bridge", version: "0.1.0" });
+  });
+
+  app.get("/api/active-tab", (_request, response) => {
+    response.json(service.activeTabState());
+  });
+
+  app.post("/api/active-tab/request", async (request, response, next) => {
+    try {
+      response.json(await service.requestActiveTab(actorFor(request)));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post("/api/active-tab/context", async (request, response, next) => {
+    try {
+      response.json(await service.attachActiveTab(activeTabContextSchema.parse(request.body)));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post("/api/webmcp/pair", async (request, response, next) => {
+    try {
+      const origin = request.get("origin");
+      if (!origin) throw new BridgeError("CONFIRMATION_REQUIRED", "The WebMCP gateway origin is missing.", "Open the Cargo site in ChatGPT's browser.", 403);
+      response.json(await service.requestWebMcpPair(origin));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.get("/api/webmcp/state", (request, response, next) => {
+    try {
+      const origin = request.get("origin");
+      if (!origin) throw new BridgeError("CONFIRMATION_REQUIRED", "The WebMCP gateway origin is missing.", "Open the Cargo site in ChatGPT's browser.", 403);
+      response.json(service.activeTabState());
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post("/api/webmcp/action", async (request, response, next) => {
+    try {
+      const origin = request.get("origin");
+      if (!origin) throw new BridgeError("CONFIRMATION_REQUIRED", "The WebMCP gateway origin is missing.", "Open the Cargo site in ChatGPT's browser.", 403);
+      response.json(await service.runActiveTabAction(origin, activeTabActionSchema.parse(request.body), signalFor(request)));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post("/api/active-tab/actions/session", async (request, response, next) => {
+    try {
+      response.json(await service.enableActiveTabActions(activeTabEditSessionSchema.parse(request.body)));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post("/api/active-tab/actions/session/stop", async (request, response, next) => {
+    try {
+      const sessionId = typeof request.body?.sessionId === "string" ? request.body.sessionId : "";
+      response.json(await service.stopActiveTabActions(sessionId, request.get("x-cargo-edit-token") ?? ""));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.get("/api/active-tab/actions/next", async (request, response, next) => {
+    try {
+      const sessionId = typeof request.query.sessionId === "string" ? request.query.sessionId : "";
+      const command = await service.nextActiveTabAction(sessionId, request.get("x-cargo-edit-token") ?? "", signalFor(request));
+      response.json({ ok: true, summary: command ? `Cargo action ${command.operation} is ready.` : "No Cargo action is waiting.", data: command ?? null });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post("/api/active-tab/actions/:commandId/result", async (request, response, next) => {
+    try {
+      const sessionId = typeof request.body?.sessionId === "string" ? request.body.sessionId : "";
+      const result = activeTabActionResultSchema.parse(request.body?.result);
+      response.json(await service.completeActiveTabAction(sessionId, request.get("x-cargo-edit-token") ?? "", request.params.commandId, result));
+    } catch (error) {
+      next(error);
+    }
   });
 
   app.get("/api/assets/staged", async (_request, response, next) => {
@@ -227,6 +326,22 @@ export function createApp(service: BridgeService, artifacts: ArtifactStore, stag
     try {
       const actor = request.get("x-cargo-remote-sync") === "1" ? "system" : actorFor(request);
       response.json(await service.preview(previewSchema.parse(request.body ?? {}), signalFor(request), actor));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.get("/api/editor/context", async (request, response, next) => {
+    try {
+      response.json(await service.getEditorContext(signalFor(request), actorFor(request)));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.get("/api/screen/context", async (request, response, next) => {
+    try {
+      response.json(await service.getScreenContext(signalFor(request), actorFor(request)));
     } catch (error) {
       next(error);
     }

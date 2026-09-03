@@ -15,6 +15,12 @@ import { ConfirmationStore } from "./confirmation-store.js";
 import { BridgeError } from "./errors.js";
 import { MutationQueue } from "./mutation-queue.js";
 import { CheckpointStore, TaskStore } from "./collaboration-store.js";
+import { ActiveTabContextStore, type ActiveTabAttachInput } from "./active-tab-store.js";
+import {
+  ActiveTabActionStore,
+  type ActiveTabActionInput,
+  type ActiveTabActionResult,
+} from "./active-tab-action-store.js";
 
 export class BridgeService {
   private readonly changesBySite = new Map<string, string[]>();
@@ -27,7 +33,73 @@ export class BridgeService {
     private readonly audit: AuditLog,
     private readonly tasks: TaskStore,
     private readonly checkpoints: CheckpointStore,
+    private readonly activeTabs = new ActiveTabContextStore(),
+    private readonly activeTabActions = new ActiveTabActionStore(),
   ) {}
+
+  async requestActiveTab(actor: "human" | "agent" = "human") {
+    const result = this.activeTabs.createRequest();
+    await this.audit.record("request_active_cargo_tab", "succeeded", "Created a short-lived existing-Chrome share request.", { actor });
+    return result;
+  }
+
+  activeTabState() {
+    const context = this.activeTabs.state();
+    return {
+      ...context,
+      data: { ...context.data, ...this.activeTabActions.state() },
+    };
+  }
+
+  async attachActiveTab(input: ActiveTabAttachInput) {
+    const result = this.activeTabs.attach(input);
+    this.activeTabActions.setLastTarget(input.target?.targetId);
+    await this.audit.record("attach_active_cargo_tab", "succeeded", result.summary, {
+      actor: "human",
+      siteId: result.data?.site?.id,
+      pageId: result.data?.page?.id,
+      viewport: result.data?.preview.viewport,
+      snapshotId: result.data?.preview.snapshotId,
+    });
+    return result;
+  }
+
+  async requestWebMcpPair(origin: string) {
+    const result = this.activeTabActions.requestPair(origin);
+    await this.audit.record("request_webmcp_pair", "succeeded", result.summary, { actor: "human", origin });
+    return result;
+  }
+
+  async enableActiveTabActions(input: { gatewayOrigin: string; sourceUrl: string; title: string }) {
+    const result = this.activeTabActions.enable(input);
+    await this.audit.record("enable_active_tab_actions", "succeeded", result.summary, { actor: "human", origin: input.gatewayOrigin });
+    return result;
+  }
+
+  async stopActiveTabActions(sessionId: string, token: string) {
+    const result = this.activeTabActions.stop(sessionId, token);
+    await this.audit.record("stop_active_tab_actions", "succeeded", result.summary, { actor: "human" });
+    return result;
+  }
+
+  nextActiveTabAction(sessionId: string, token: string, signal?: AbortSignal) {
+    return this.activeTabActions.next(sessionId, token, signal);
+  }
+
+  async completeActiveTabAction(sessionId: string, token: string, commandId: string, result: ActiveTabActionResult) {
+    const response = this.activeTabActions.complete(sessionId, token, commandId, result);
+    await this.audit.record("complete_active_tab_action", result.verified ? "succeeded" : "failed", result.summary, {
+      actor: "human", actionId: commandId, route: result.route,
+    });
+    return response;
+  }
+
+  async runActiveTabAction(origin: string, input: ActiveTabActionInput, signal?: AbortSignal) {
+    await this.audit.record("run_active_tab_action", "started", `Starting ${input.operation} in the approved Cargo tab.`, { actor: "agent", origin });
+    const result = await this.activeTabActions.enqueue(origin, input, signal);
+    await this.audit.record("run_active_tab_action", result.ok ? "succeeded" : "failed", result.summary, { actor: "agent", origin });
+    return result;
+  }
 
   async getWorkspace(refresh = false, signal?: AbortSignal) {
     return this.controller(async () => {
@@ -215,6 +287,62 @@ export class BridgeService {
         data.stateVersion,
         undefined,
         data.previews.map((preview) => preview.artifactUrl),
+      );
+    });
+  }
+
+  async getEditorContext(signal?: AbortSignal, actor: "human" | "agent" | "system" = "agent") {
+    const attached = this.activeTabs.editor();
+    if (attached) return attached;
+    return this.controller(async () => {
+      const data = await this.cargo.getEditorContext(signal);
+      await this.audit.record(
+        "get_cargo_editor_context",
+        "succeeded",
+        `Refreshed active editor context for ${data.page.title}.`,
+        {
+          actor,
+          siteId: data.site.id,
+          pageId: data.page.id,
+          viewport: data.preview.viewport,
+          snapshotId: data.preview.snapshotId,
+          artifactIds: [data.preview.artifactUrl],
+        },
+      );
+      return this.result(
+        `Fresh Cargo editor context captured for ${data.page.title} at ${data.refreshedAt}.`,
+        data,
+        data.stateVersion,
+        undefined,
+        [data.preview.artifactUrl],
+      );
+    });
+  }
+
+  async getScreenContext(signal?: AbortSignal, actor: "human" | "agent" | "system" = "agent") {
+    const attached = this.activeTabs.screen();
+    if (attached) return attached;
+    return this.controller(async () => {
+      const data = await this.cargo.getScreenContext(signal);
+      await this.audit.record(
+        "get_cargo_screen_context",
+        "succeeded",
+        `Refreshed Cargo ${data.screenKind.replaceAll("_", " ")} context.`,
+        {
+          actor,
+          siteId: data.site?.id,
+          pageId: data.page?.id,
+          viewport: data.preview.viewport,
+          snapshotId: data.preview.snapshotId,
+          artifactIds: [data.preview.artifactUrl],
+        },
+      );
+      return this.result(
+        `Fresh Cargo ${data.screenKind.replaceAll("_", " ")} context captured at ${data.freshness.capturedAt}; it expires at ${data.freshness.expiresAt}.`,
+        data,
+        data.stateVersion,
+        undefined,
+        [data.preview.artifactUrl],
       );
     });
   }

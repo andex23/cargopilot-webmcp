@@ -4,6 +4,68 @@ export const openSessionSchema = z.object({
   destination: z.enum(["workspace", "selected_site"]).optional(),
 });
 
+export const activeTabContextSchema = z.object({
+  requestId: z.string().uuid(),
+  sourceUrl: z.string().url().max(2_000),
+  title: z.string().max(500),
+  screenKind: z.enum(["dashboard", "site_list", "settings", "editor", "preview", "unknown"]),
+  visibleText: z.string().max(12_000),
+  headings: z.array(z.string().max(300)).max(40),
+  actions: z.array(z.string().max(300)).max(40),
+  links: z.array(z.string().max(300)).max(40),
+  screenshotDataUrl: z.string().max(6_000_000).refine((value) => /^data:image\/(?:png|jpeg|webp);base64,/i.test(value), "A PNG, JPEG, or WebP data URL is required."),
+  capturedAt: z.string().datetime(),
+  viewport: z.object({ width: z.number().int().min(200).max(5000), height: z.number().int().min(200).max(5000) }).strict(),
+  siteName: z.string().max(300).optional(),
+  pageTitle: z.string().max(300).optional(),
+  target: z.object({
+    targetId: z.string().uuid().optional(),
+    x: z.number().finite().nonnegative().max(5000),
+    y: z.number().finite().nonnegative().max(5000),
+    normalizedX: z.number().finite().min(0).max(1),
+    normalizedY: z.number().finite().min(0).max(1),
+    rect: z.object({
+      x: z.number().finite().min(-5000).max(5000),
+      y: z.number().finite().min(-5000).max(5000),
+      width: z.number().finite().nonnegative().max(5000),
+      height: z.number().finite().nonnegative().max(5000),
+    }).strict(),
+    role: z.string().max(80),
+    label: z.string().max(300),
+  }).strict().optional(),
+}).strict();
+
+export const activeTabEditSessionSchema = z.object({
+  gatewayOrigin: z.string().url().max(2_000),
+  sourceUrl: z.string().url().max(2_000),
+  title: z.string().max(500),
+}).strict();
+
+const idempotencyKey = z.string().trim().min(8).max(160).optional();
+export const activeTabActionSchema = z.discriminatedUnion("operation", [
+  z.object({
+    operation: z.literal("replace_text"),
+    text: z.string().max(20_000),
+    expectedText: z.string().max(20_000).optional(),
+    targetId: z.string().uuid().optional(),
+    idempotencyKey,
+  }).strict(),
+  z.object({
+    operation: z.literal("set_backdrop"),
+    backdrop: z.string().trim().min(1).max(120),
+    idempotencyKey,
+  }).strict(),
+]);
+
+export const activeTabActionResultSchema = z.object({
+  verified: z.boolean(),
+  summary: z.string().max(1_000),
+  route: z.string().url().max(2_000),
+  completedAt: z.string().datetime(),
+  observedValue: z.string().max(2_000).optional(),
+  contextId: z.string().max(160).optional(),
+}).strict();
+
 export const selectSiteSchema = z.object({ siteId: z.string().min(1).max(160) });
 
 const pageId = z.string().min(1).max(160);

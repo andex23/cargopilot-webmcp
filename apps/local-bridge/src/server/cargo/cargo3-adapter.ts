@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { access, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import type { Locator, Page } from "playwright";
@@ -8,6 +8,8 @@ import type {
   CanvasInteractionInput,
   CanvasInteractionResult,
   CargoAsset,
+  CargoEditorContext,
+  CargoScreenContext,
   CargoPage,
   CargoSite,
   MutationResult,
@@ -50,6 +52,24 @@ function checkAbort(signal?: AbortSignal) {
 
 function hash(value: string) {
   return createHash("sha256").update(value).digest("hex").slice(0, 24);
+}
+
+export function classifyCargoScreen(input: {
+  route: string;
+  origin: string;
+  visibleText: string;
+  headings: string[];
+  actions: string[];
+  hasActivePage: boolean;
+}): CargoScreenContext["screenKind"] {
+  const lowerText = input.visibleText.toLowerCase();
+  const controls = `${input.route} ${input.headings.join(" ")} ${input.actions.join(" ")}`;
+  if (/\/preview(?:\/|$)/i.test(input.route)) return "preview";
+  if (/settings|site settings|seo|domain|custom code|design/i.test(controls)) return "settings";
+  if (input.hasActivePage || /publish changes|page settings|edit page/i.test(lowerText)) return "editor";
+  if (/your sites|all sites|new site|sites you manage/i.test(lowerText)) return "site_list";
+  if (/cargo\.site/i.test(input.origin)) return "dashboard";
+  return "unknown";
 }
 
 export class Cargo3Adapter implements CargoAdapter {
@@ -936,6 +956,153 @@ export class Cargo3Adapter implements CargoAdapter {
       stateVersion: await pageStateVersion(page),
       capturedAt: new Date().toISOString(),
     };
+  }
+
+  async getEditorContext(signal?: AbortSignal): Promise<CargoEditorContext> {
+    const site = this.requireSelectedSite();
+    const page = await this.authenticatedPage(signal);
+    if (this.pages.length === 0) this.pages = await this.readPages(page, false);
+    const record = this.pages.find((candidate) => candidate.type === "page" && this.isPageEditorRoute(page, candidate.id));
+    if (!record) {
+      throw new BridgeError(
+        "PAGE_NOT_FOUND",
+        "Cargo does not have a recognizable page open in the active editor.",
+        "Open the intended Cargo page in the controlled Cargo window, then refresh editor context.",
+        404,
+      );
+    }
+
+    await this.verifyRenderedPage(page, record.id);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      checkAbort(signal);
+      const stateVersionBefore = await pageStateVersion(page);
+      const stored = await this.readStoredPage(page, record.id);
+      const editable = await this.editorSurface(page);
+      const visibleText = await editable?.innerText().catch(() => undefined);
+      const focus = await this.editableFocus(page);
+      const selectedText = focus?.selection.split(":").slice(2).join(":").trim();
+      const bounds = await this.contentBounds(page);
+      const viewport = page.viewportSize() ?? { width: 1440, height: 1000 };
+      if (!bounds) {
+        return this.failUnrecognized(page, "editor-context", "Cargo's active content region could not be identified safely.");
+      }
+      const clip = {
+        x: Math.max(0, Math.floor(bounds.x)),
+        y: Math.max(0, Math.floor(bounds.y)),
+        width: Math.max(1, Math.floor(Math.min(bounds.width, viewport.width - Math.max(0, bounds.x)))),
+        height: Math.max(1, Math.floor(Math.min(bounds.height, viewport.height - Math.max(0, bounds.y)))),
+      };
+      if (clip.width < 40 || clip.height < 40) {
+        return this.failUnrecognized(page, "editor-context", "Cargo's active content region is outside the visible editor viewport.");
+      }
+      const screenshot = await page.screenshot({ clip, animations: "disabled" });
+      const stateVersion = await pageStateVersion(page);
+      if (stateVersion !== stateVersionBefore) {
+        if (attempt === 0) continue;
+        throw new BridgeError(
+          "STATE_CHANGED",
+          "Cargo changed while the active editor context was being captured.",
+          "Pause editing briefly and refresh editor context again.",
+        );
+      }
+      const artifact = await this.artifacts.writeScreenshot(screenshot, `${site.id}-${record.id}-editor-context`);
+      const refreshedAt = new Date().toISOString();
+      return {
+        site,
+        page: record,
+        content: { text: (visibleText ?? stored?.text ?? "").slice(0, 12_000) },
+        assets: stored?.assets ?? await this.readAssets(page),
+        ...(selectedText ? { selectedText: selectedText.slice(0, 2_000) } : {}),
+        preview: {
+          snapshotId: artifact.id,
+          viewport: viewport.width <= 600 ? "mobile" : "desktop",
+          width: clip.width,
+          height: clip.height,
+          artifactUrl: artifact.url,
+          alt: `${site.name} active Cargo editor content for ${record.title}, refreshed ${refreshedAt}`,
+        },
+        stateVersion,
+        refreshStatus: "fresh",
+        refreshedAt,
+      };
+    }
+    throw new BridgeError("STATE_CHANGED", "Cargo editor context could not be stabilized.", "Pause editing briefly and try again.");
+  }
+
+  async getScreenContext(signal?: AbortSignal): Promise<CargoScreenContext> {
+    const page = await this.authenticatedPage(signal);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      checkAbort(signal);
+      const stateVersionBefore = await pageStateVersion(page);
+      const frames = page.frames();
+      const textParts = await Promise.all(frames.map((frame) => frame.locator("body").innerText().catch(() => "")));
+      const visibleText = Array.from(new Set(
+        textParts.flatMap((value) => value.split(/\n+/).map((line) => line.replace(/\s+/g, " ").trim()).filter(Boolean)),
+      )).join("\n").slice(0, 20_000);
+      const collect = async (selector: string, limit: number) => {
+        const values = await Promise.all(frames.map((frame) => frame.locator(selector).allTextContents().catch(() => [])));
+        return Array.from(new Set(
+          values.flat().map((value) => value.replace(/\s+/g, " ").trim()).filter(Boolean),
+        )).slice(0, limit);
+      };
+      const [headings, actions, links] = await Promise.all([
+        collect('h1:visible, h2:visible, h3:visible, [role="heading"]:visible', 60),
+        collect('button:visible, [role="button"]:visible, [role="tab"]:visible, [role="menuitem"]:visible', 80),
+        collect('a:visible', 100),
+      ]);
+      const screenshot = await page.screenshot({ fullPage: false, animations: "disabled" });
+      const stateVersion = await pageStateVersion(page);
+      if (stateVersion !== stateVersionBefore) {
+        if (attempt === 0) continue;
+        throw new BridgeError(
+          "STATE_CHANGED",
+          "Cargo changed while the current screen context was being captured.",
+          "Pause interaction briefly and refresh screen context again.",
+        );
+      }
+
+      const currentUrl = new URL(page.url());
+      const route = currentUrl.pathname;
+      const activePage = this.pages.find((candidate) => candidate.type === "page" && this.isPageEditorRoute(page, candidate.id));
+      const screenKind = classifyCargoScreen({
+        route,
+        origin: currentUrl.origin,
+        visibleText,
+        headings,
+        actions,
+        hasActivePage: Boolean(activePage),
+      });
+      const viewport = page.viewportSize() ?? { width: 1440, height: 1000 };
+      const artifact = await this.artifacts.writeScreenshot(screenshot, `cargo-${screenKind}-screen-context`);
+      const capturedAt = new Date();
+      const capturedAtIso = capturedAt.toISOString();
+      return {
+        contextId: randomUUID(),
+        screenKind,
+        route,
+        title: (await page.title()).slice(0, 300),
+        visibleText,
+        headings,
+        actions,
+        links,
+        ...(this.selectedSite ? { site: this.selectedSite } : {}),
+        ...(activePage ? { page: activePage } : {}),
+        preview: {
+          snapshotId: artifact.id,
+          viewport: viewport.width <= 600 ? "mobile" : "desktop",
+          ...viewport,
+          artifactUrl: artifact.url,
+          alt: `Current Cargo ${screenKind.replaceAll("_", " ")} screen, refreshed ${capturedAtIso}`,
+        },
+        stateVersion,
+        freshness: {
+          status: "fresh",
+          capturedAt: capturedAtIso,
+          expiresAt: new Date(capturedAt.getTime() + 15_000).toISOString(),
+        },
+      };
+    }
+    throw new BridgeError("STATE_CHANGED", "Cargo screen context could not be stabilized.", "Pause interaction briefly and try again.");
   }
 
   async interactCanvas(input: CanvasInteractionInput, signal?: AbortSignal): Promise<CanvasInteractionResult> {

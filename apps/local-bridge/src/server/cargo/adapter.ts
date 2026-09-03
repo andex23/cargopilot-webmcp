@@ -3,6 +3,8 @@ import type {
   AssetResult,
   CanvasInteractionInput,
   CanvasInteractionResult,
+  CargoEditorContext,
+  CargoScreenContext,
   CargoSite,
   MutationResult,
   PageSnapshot,
@@ -27,6 +29,8 @@ export interface CargoAdapter {
   uploadAssets(input: UploadAssetsInput, signal?: AbortSignal): Promise<AssetResult>;
   setCode(input: SetCodeInput, signal?: AbortSignal): Promise<MutationResult>;
   preview(input: PreviewInput, signal?: AbortSignal): Promise<PreviewResult>;
+  getEditorContext(signal?: AbortSignal): Promise<CargoEditorContext>;
+  getScreenContext(signal?: AbortSignal): Promise<CargoScreenContext>;
   interactCanvas(input: CanvasInteractionInput, signal?: AbortSignal): Promise<CanvasInteractionResult>;
   publish(expectedStateVersion: string, signal?: AbortSignal): Promise<PublishResult>;
   close(): Promise<void>;

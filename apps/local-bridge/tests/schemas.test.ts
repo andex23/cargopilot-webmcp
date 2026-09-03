@@ -1,6 +1,24 @@
 import { describe, expect, it } from "vitest";
-import { canvasInteractionSchema } from "../src/server/schemas";
-import { applyPageSchema } from "../src/server/schemas";
+import { activeTabContextSchema, applyPageSchema, canvasInteractionSchema } from "../src/server/schemas";
+
+describe("read-only pointed Cargo context", () => {
+  it("accepts bounded viewport target data and rejects selectors", () => {
+    const base = {
+      requestId: "018f47a0-4b3d-7f41-8f89-5f903e155e77",
+      sourceUrl: "https://cargo.site/",
+      title: "Cargo",
+      screenKind: "editor",
+      visibleText: "Index",
+      headings: ["Index"], actions: [], links: [],
+      screenshotDataUrl: "data:image/jpeg;base64,AA==",
+      capturedAt: "2026-08-27T21:54:00.000Z",
+      viewport: { width: 1200, height: 800 },
+      target: { x: 420, y: 260, normalizedX: 0.35, normalizedY: 0.325, rect: { x: 380, y: 220, width: 180, height: 120 }, role: "image", label: "Project cover" },
+    };
+    expect(activeTabContextSchema.safeParse(base).success).toBe(true);
+    expect(activeTabContextSchema.safeParse({ ...base, target: { ...base.target, selector: "#secret" } }).success).toBe(false);
+  });
+});
 
 describe("canvas interaction schema", () => {
   it("requires the exact shared snapshot used to choose coordinates", () => {

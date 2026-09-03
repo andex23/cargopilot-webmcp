@@ -20,6 +20,7 @@ export type SessionStatus = {
   connected: boolean;
   authenticated: boolean;
   browserVisible: boolean;
+  connectionMode?: "automation_profile" | "existing_chrome_cdp";
   url?: string;
   recovery?: string;
 };
@@ -138,6 +139,50 @@ export type PreviewResult = {
   draftState: DraftState;
   stateVersion: string;
   capturedAt: string;
+};
+
+export type CargoEditorContext = {
+  site: CargoSite;
+  page: CargoPage;
+  content: { text?: string };
+  assets: CargoAsset[];
+  selectedText?: string;
+  preview: PreviewArtifact;
+  stateVersion: string;
+  refreshStatus: "fresh";
+  refreshedAt: string;
+};
+
+export type CargoScreenKind = "dashboard" | "site_list" | "settings" | "editor" | "preview" | "unknown";
+
+export type CargoScreenContext = {
+  contextId: string;
+  screenKind: CargoScreenKind;
+  route: string;
+  title: string;
+  visibleText: string;
+  headings: string[];
+  actions: string[];
+  links: string[];
+  target?: {
+    targetId?: string;
+    x: number;
+    y: number;
+    normalizedX: number;
+    normalizedY: number;
+    rect: { x: number; y: number; width: number; height: number };
+    role: string;
+    label: string;
+  };
+  site?: CargoSite;
+  page?: CargoPage;
+  preview: PreviewArtifact;
+  stateVersion: string;
+  freshness: {
+    status: "fresh" | "stale";
+    capturedAt: string;
+    expiresAt: string;
+  };
 };
 
 export type CanvasInteractionInput = {

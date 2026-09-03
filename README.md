@@ -8,18 +8,22 @@ CargoPilot is an installable WebMCP and MCP companion for Cargo 3. It lets desig
 
 [https://cargopilot-webmcp.vercel.app](https://cargopilot-webmcp.vercel.app)
 
-The public companion is only an interface. Every user installs their own local CargoPilot connector, signs into Cargo in their own dedicated Chrome profile, and works only with their own sites. Cargo credentials and draft content are not stored on Vercel.
+The public companion is only an interface. Every user installs their own local CargoPilot connector and Chrome extension. The extension explicitly attaches one user-selected, already signed-in Cargo tab as short-lived read-only context. A different, visible 30-minute approval can enable two deterministic editor actions—exact text replacement and native Backdrop selection—with postcondition checks. It never launches another browser profile, reads Cargo cookies, stores draft content on Vercel, or publishes.
 
 ## How it works
 
 ```text
-Public CargoPilot companion on Vercel
+Cargo page with native WebMCP in ChatGPT's browser
                 |
-                | secure localhost connection
+                | high-level action over localhost
                 v
 Your installed CargoPilot MCP + bridge
+                ^
+                | approved command + verified result
                 |
-                | your authenticated Chrome profile
+CargoPilot Chrome extension
+                |
+                | selected signed-in Cargo tab
                 v
           Your Cargo 3 workspace
 ```
@@ -55,19 +59,28 @@ Use this configuration, replacing `/absolute/path` with the cloned repository pa
 
 `mcp:standalone` starts the private loopback bridge automatically before connecting the MCP server.
 
-### 3. Connect Cargo
+### 3. Connect the signed-in Cargo editor
 
-Open the live Vercel companion or ask your MCP client to call `open_cargo_session`. Sign into Cargo directly in the dedicated Chrome window. CargoPilot never asks the agent for your password.
+Load the unpacked extension from `apps/local-bridge/chrome-extension`. Select the intended signed-in Cargo dashboard or editor tab, open the extension, review the disclosure, and click **Share with Codex**. That single click attaches visible read-only context. Context expires after 15 seconds; **Point to something** adds viewport coordinates plus a bounded role/label without sending selectors or raw DOM.
+
+### 4. Add native Site Tools to your Cargo page
+
+In Cargo Site Settings → CSS/HTML → HTML, add:
+
+```html
+<script type="module" src="https://cargopilot-webmcp.vercel.app/cargopilot-webmcp.js"></script>
+```
+
+Open that top-level Cargo page in ChatGPT's built-in browser and enable Site Tools. The page asks the local bridge to pair with its exact Cargo origin. Back in the signed-in Chrome editor tab, open CargoPilot and choose **Enable verified edits**. For 30 minutes, ChatGPT's WebMCP tools can request one exact caption replacement or one exact native Backdrop option; the extension executes the fixed recipe and success is returned only after the Cargo UI exposes the expected result. The session can be stopped at any time and never permits uploads, account changes, arbitrary scripts, or publishing.
 
 ## What users and agents can do together
 
-- Inspect available Cargo sites, pages, Sets, draft state, and current page content.
-- Create a blank portfolio page or duplicate an existing page as a visual starting point.
-- Replace page text, rename pages, and upload approved images.
-- Work through the same responsive Cargo canvas using verified snapshots.
+- Inspect the selected live Cargo dashboard, editor, settings, or preview without another login.
+- Refer conversationally to visible pages, controls, and content using a fresh screenshot and semantic outline.
 - Create durable tasks and visual recovery checkpoints.
 - Compare desktop and mobile previews before publication.
-- Prepare an exact draft revision for review; only the person can complete publication.
+- Replace one exact caption or select one native Cargo Backdrop option during a separate approved edit session, with route and postcondition verification.
+- Prepare broader draft revisions for review. The selected-tab executor cannot upload, change account settings, run agent-supplied scripts, or publish.
 
 ## Repository structure
 

@@ -12,7 +12,9 @@
     "start": "node dist/server/server/index.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "verify:live-context": "node scripts/verify-live-context.mjs --wait-for-stale",
+    "validate:extension": "node scripts/validate-extension.mjs && node scripts/test-extension-response.mjs && node --check chrome-extension/service-worker.js && node --check chrome-extension/bridge-response.js && node --check chrome-extension/popup.js && node --check public/cargopilot-webmcp.js"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.0.0",

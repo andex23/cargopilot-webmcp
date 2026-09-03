@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CargoPilot connection</title>
+    <link rel="stylesheet" href="popup.css">
+  </head>
+  <body>
+    <main class="shell">
+      <header class="brand-row">
+        <div class="brand-mark" aria-hidden="true"><i></i><b></b></div>
+        <div><strong>CargoPilot</strong><span>Chrome connection</span></div>
+        <span id="bridge-pill" class="pill waiting">Checking</span>
+      </header>
+      <section class="conduit" aria-labelledby="tab-heading">
+        <div class="conduit-rail" aria-hidden="true"><i></i><span></span><b></b></div>
+        <div class="tab-copy">
+          <span class="eyebrow">Selected browser tab</span>
+          <h1 id="tab-heading">Checking the active tab…</h1>
+          <p id="tab-url">Chrome shares nothing until you choose Attach.</p>
+        </div>
+      </section>
+      <section class="scope" aria-labelledby="scope-heading">
+        <div class="section-heading"><span>Read-only context</span><strong id="freshness">Not attached</strong></div>
+        <h2 id="scope-heading">What the agent receives</h2>
+        <ul>
+          <li><i aria-hidden="true">✓</i><span>The visible Cargo viewport and compressed screenshot</span></li>
+          <li><i aria-hidden="true">✓</i><span>Visible text, headings, links, and controls</span></li>
+          <li class="excluded"><i aria-hidden="true">×</i><span>No cookies, passwords, form values, raw DOM, or selectors</span></li>
+        </ul>
+      </section>
+      <p id="message" class="message" role="status" aria-live="polite">Select a Cargo tab, then review and attach it.</p>
+      <button id="attach" class="primary" type="button" disabled>Share with Codex</button>
+      <button id="point" class="secondary point" type="button" disabled>Point to something</button>
+      <section class="edit-scope" aria-labelledby="edit-heading">
+        <div class="section-heading"><span>Selected-tab actions</span><strong id="edit-state">Disabled</strong></div>
+        <h2 id="edit-heading">Verified edits</h2>
+        <p id="pair-origin">Open your Cargo site in ChatGPT's browser to request pairing.</p>
+        <ul>
+          <li>✓ Caption replacement and exact backdrop selection only</li>
+          <li>✓ Bound to this tab for 30 minutes, with postcondition checks</li>
+          <li>× No publishing, uploads, arbitrary scripts, cookies, or account settings</li>
+        </ul>
+      </section>
+      <button id="edit" class="edit" type="button" disabled>Enable verified edits</button>
+      <button id="open-bridge" class="secondary" type="button">Open CargoPilot</button>
+      <footer>
+        <strong>Publishing stays locked.</strong>
+        <span>Read-only sharing never grants write access. Verified edits require the separate approval above and publishing remains a human-only confirmation.</span>
+      </footer>
+    </main>
+    <script src="popup.js" type="module"></script>
+  </body>
+</html>

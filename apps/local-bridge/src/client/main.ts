@@ -12,6 +12,7 @@ import type {
   WorkspaceSnapshot,
 } from "../shared/types";
 import { api, ApiError } from "./api";
+import { getCargoAttachState, type CargoAttachState } from "./attach";
 import "./style.css";
 import { registerWebMcpTools } from "./webmcp";
 
@@ -39,6 +40,7 @@ type AppState = {
   lastActivityId?: string;
   selectedTarget?: CanvasTarget;
   compareCheckpointId?: string;
+  attach: CargoAttachState;
 };
 
 const state: AppState = {
@@ -52,6 +54,7 @@ const state: AppState = {
   viewport: "desktop",
   createOpen: false,
   webmcp: { supported: false, registered: 0 },
+  attach: getCargoAttachState(),
 };
 
 const app = document.querySelector<HTMLDivElement>("#app");
@@ -80,7 +83,6 @@ app.innerHTML = `
       <div class="top-actions">
         <span id="save-state" class="save-state"><i></i>Reading Cargo</span>
         <button id="sync" class="quiet-button" type="button">Sync</button>
-        <button id="open-session" class="quiet-button strong" type="button">Open Cargo</button>
       </div>
     </header>
 
@@ -250,7 +252,6 @@ const ui = {
   agentState: element<HTMLElement>("#agent-state"),
   saveState: element<HTMLElement>("#save-state"),
   sync: element<HTMLButtonElement>("#sync"),
-  openSession: element<HTMLButtonElement>("#open-session"),
   newPage: element<HTMLButtonElement>("#new-page"),
   createForm: element<HTMLFormElement>("#create-form"),
   newPageTitle: element<HTMLInputElement>("#new-page-title"),
@@ -345,7 +346,11 @@ function setBusy(label?: string) {
   state.busy = label;
   ui.canvasLoading.hidden = !label;
   ui.saveState.className = `save-state ${label ? "working" : ""}`;
-  ui.saveState.innerHTML = `<i></i>${escapeHtml(label ?? (state.workspace?.authenticated ? "Synced with Cargo" : "Cargo not connected"))}`;
+  const attached = getCargoAttachState().context;
+  const idle = attached?.freshness === "fresh"
+    ? `Active ${attached.screenKind.replaceAll("_", " ")} attached read-only`
+    : attached ? "Attached context stale — connect again" : state.workspace?.authenticated ? "Legacy controller connected" : "Choose a signed-in Cargo tab";
+  ui.saveState.innerHTML = `<i></i>${escapeHtml(label ?? idle)}`;
 }
 
 function showError(error: unknown) {
@@ -389,7 +394,9 @@ function positionTargetMarker() {
 }
 
 function render() {
+  state.attach = getCargoAttachState();
   const workspace = state.workspace;
+  const attached = state.attach.context;
   const connected = workspace?.connected === true;
   const authenticated = workspace?.authenticated === true;
   const sites = workspace?.sites ?? [];
@@ -402,12 +409,11 @@ function render() {
     .map((site) => `<option value="${escapeHtml(site.id)}" ${site.id === selectedSiteId ? "selected" : ""}>${escapeHtml(site.name)}</option>`)
     .join("")}`;
   ui.siteSelect.disabled = !authenticated || sites.length === 0 || Boolean(state.busy);
-  ui.currentPageLabel.textContent = selectedPage?.title ?? "Select a page";
+  ui.currentPageLabel.textContent = selectedPage?.title ?? attached?.title ?? "Select a page";
   ui.agentState.textContent = state.webmcp.supported ? `${state.webmcp.registered} tools live` : "Bridge ready";
   ui.connectionDot.className = `connection-dot ${authenticated ? "online" : connected ? "waiting" : ""}`;
-  ui.connectionLabel.textContent = authenticated ? "Cargo connected" : connected ? "Sign in to Cargo" : "Cargo disconnected";
+  ui.connectionLabel.textContent = attached?.freshness === "fresh" ? "Chrome tab attached read-only" : authenticated ? "Legacy controller connected" : connected ? "Legacy controller awaiting sign-in" : "Chrome tab not attached";
   ui.toolStatus.textContent = state.webmcp.supported ? `${state.webmcp.registered} agent tools available` : "Local bridge available";
-  ui.openSession.textContent = connected ? "Focus Cargo" : "Open Cargo";
 
   const query = ui.pageSearch.value.trim().toLowerCase();
   const visiblePages = query ? pages.filter((page) => page.title.toLowerCase().includes(query)) : pages;
@@ -888,19 +894,6 @@ ui.canvasKeyboard.addEventListener("keydown", (event) => {
   void queueCanvasInteraction({ action: "key", key: event.key as (typeof supported)[number] });
 });
 
-ui.openSession.addEventListener("click", async () => {
-  clearNotice();
-  setBusy("Opening Cargo…");
-  try {
-    await api("/api/session/open", { method: "POST", body: { destination: "workspace" }, actor: "human" });
-  } catch (error) {
-    showError(error);
-  } finally {
-    setBusy();
-    await refresh();
-  }
-});
-
 ui.sync.addEventListener("click", async () => {
   await refresh(true);
   if (state.selectedPageId) await loadPage(state.selectedPageId, true);
@@ -1286,7 +1279,7 @@ ui.confirmPublish.addEventListener("click", async () => {
 window.addEventListener("cargo-bridge:result", async (event) => {
   const detail = (event as CustomEvent).detail as {
     tool?: string;
-    result?: { data?: { page?: CargoPage; pageId?: string; preview?: PreviewArtifact; previews?: PreviewArtifact[] } };
+    result?: { data?: { page?: CargoPage; pageId?: string; preview?: PreviewArtifact; previews?: PreviewArtifact[]; refreshStatus?: string; refreshedAt?: string; screenKind?: string; freshness?: { status?: string; capturedAt?: string; expiresAt?: string } } };
   };
   if (detail.result?.data?.previews) state.previews = detail.result.data.previews;
   if (detail.result?.data?.preview) {
@@ -1296,8 +1289,38 @@ window.addEventListener("cargo-bridge:result", async (event) => {
     if (detail.result.data.pageId) state.selectedPageId = detail.result.data.pageId;
     render();
   }
+  if (detail.tool === "attach_cargo_context") {
+    state.attach = getCargoAttachState();
+    const capturedAt = detail.result?.data?.freshness?.capturedAt;
+    if (capturedAt) {
+      ui.saveState.className = "save-state";
+      ui.saveState.innerHTML = `<i></i>Active Cargo tab attached ${escapeHtml(formatTime(capturedAt))}`;
+    }
+    showSuccess("The agent attached fresh read-only context from your active Cargo tab. No second Cargo login was used.");
+    render();
+    return;
+  }
+  if (
+    detail.tool === "get_cargo_editor_context" &&
+    detail.result?.data?.refreshStatus === "fresh" &&
+    detail.result.data.refreshedAt
+  ) {
+    ui.saveState.className = "save-state";
+    ui.saveState.innerHTML = `<i></i>Context refreshed ${escapeHtml(formatTime(detail.result.data.refreshedAt))}`;
+    showSuccess("The agent received a fresh snapshot of the active Cargo page.");
+  }
+  if (
+    detail.tool === "get_cargo_screen_context" &&
+    detail.result?.data?.freshness?.status === "fresh" &&
+    detail.result.data.freshness.capturedAt
+  ) {
+    const screen = detail.result.data.screenKind?.replaceAll("_", " ") ?? "screen";
+    ui.saveState.className = "save-state";
+    ui.saveState.innerHTML = `<i></i>${escapeHtml(screen)} context refreshed ${escapeHtml(formatTime(detail.result.data.freshness.capturedAt))}`;
+    showSuccess(`The agent received fresh read-only context for the current Cargo ${screen}.`);
+  }
   await refresh(false, true);
-  if (detail.tool === "interact_cargo_canvas" || detail.tool === "preview_cargo") return;
+  if (["interact_cargo_canvas", "preview_cargo", "get_cargo_editor_context", "get_cargo_screen_context"].includes(detail.tool ?? "")) return;
   if (["list_cargo_tasks", "create_cargo_task", "update_cargo_task", "list_cargo_checkpoints", "create_cargo_checkpoint"].includes(detail.tool ?? "")) {
     await refreshCollaboration();
     render();
@@ -1323,5 +1346,6 @@ const initialPage = state.workspace?.pages.find((page) => page.type === "page");
 if (initialPage) await loadPage(initialPage.id, true);
 
 window.setInterval(() => {
+  state.attach = getCargoAttachState();
   if (!state.busy && !document.hidden) void refresh(false, true);
 }, 5_000);

@@ -3,6 +3,8 @@ import type {
   AssetResult,
   CanvasInteractionInput,
   CanvasInteractionResult,
+  CargoEditorContext,
+  CargoScreenContext,
   CargoSite,
   MutationResult,
   PageSnapshot,
@@ -108,6 +110,56 @@ export class FakeCargoAdapter implements CargoAdapter {
       draftState: "draft",
       stateVersion: this.stateVersion,
       capturedAt: new Date().toISOString(),
+    };
+  }
+
+  async getEditorContext(): Promise<CargoEditorContext> {
+    const refreshedAt = new Date().toISOString();
+    return {
+      site: this.site,
+      page: { id: this.pageId, title: this.pageTitle, type: "page", depth: 0 },
+      content: { text: this.pageText },
+      assets: [],
+      preview: {
+        snapshotId: "editor-context.png",
+        viewport: "desktop",
+        width: 1100,
+        height: 820,
+        artifactUrl: "/artifacts/editor-context.png",
+        alt: "Active Cargo editor content",
+      },
+      stateVersion: this.stateVersion,
+      refreshStatus: "fresh",
+      refreshedAt,
+    };
+  }
+
+  async getScreenContext(): Promise<CargoScreenContext> {
+    const capturedAt = new Date();
+    return {
+      contextId: "00000000-0000-4000-8000-000000000001",
+      screenKind: "site_list",
+      route: "/",
+      title: "Cargo",
+      visibleText: "Your sites\nTest Portfolio",
+      headings: ["Your sites"],
+      actions: ["New site"],
+      links: ["Test Portfolio"],
+      site: this.site,
+      preview: {
+        snapshotId: "screen-context.png",
+        viewport: "desktop",
+        width: 1440,
+        height: 1000,
+        artifactUrl: "/artifacts/screen-context.png",
+        alt: "Current Cargo site list",
+      },
+      stateVersion: this.stateVersion,
+      freshness: {
+        status: "fresh",
+        capturedAt: capturedAt.toISOString(),
+        expiresAt: new Date(capturedAt.getTime() + 15_000).toISOString(),
+      },
     };
   }
 

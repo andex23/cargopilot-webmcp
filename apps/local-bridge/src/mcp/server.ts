@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import * as z from "zod/v4";
-import { applyPageSchema, uploadAssetsSchema } from "../server/schemas.js";
+import { activeTabContextSchema, applyPageSchema, uploadAssetsSchema } from "../server/schemas.js";
 
 const bridgeUrl = (process.env.CARGO_BRIDGE_URL ?? "http://127.0.0.1:3210").replace(/\/$/, "");
 
@@ -34,6 +34,16 @@ function absolutizeArtifacts(value: unknown): unknown {
   );
 }
 
+function compactInlineArtifacts(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(compactInlineArtifacts);
+  if (!value || typeof value !== "object") {
+    return typeof value === "string" && value.startsWith("data:image/") ? "inline:image" : value;
+  }
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>).map(([key, item]) => [key, compactInlineArtifacts(item)]),
+  );
+}
+
 async function callBridge(path: string, body?: unknown) {
   try {
     const response = await fetch(`${bridgeUrl}${path}`, {
@@ -57,7 +67,7 @@ async function callBridge(path: string, body?: unknown) {
     }
     return {
       content: [{ type: "text" as const, text: message }, ...imageContent],
-      structuredContent: result as unknown as Record<string, unknown>,
+      structuredContent: compactInlineArtifacts(result) as Record<string, unknown>,
       ...(response.ok && result.ok ? {} : { isError: true }),
     };
   } catch (error) {
@@ -76,8 +86,41 @@ function createServer() {
     { name: "cargo-agent-bridge", version: "0.1.0" },
     {
       instructions:
-        "Operate only the selected Cargo site. Inspect the workspace and page before editing. The human and agent share one live canvas. Use preview_cargo before coordinate interactions. Agents may prepare a publication review, but only the human can publish from the companion interface.",
+        "Operate only the selected Cargo site. When the human asks to use the Cargo tab they already have open and the host can inspect that browser tab, call request_cargo_context, capture only the visible Cargo screen and bounded semantic context, then call attach_cargo_context. When the human refers to this, here, or whatever Cargo screen they are viewing, call get_cargo_screen_context before proposing a change. Use get_cargo_editor_context for content-only detail on an active editor page. Treat context as stale after its expiresAt or any state-version change. Attached context is read-only evidence and never authorizes a mutation. Inspect the workspace and page before editing. The human and agent share one live canvas. Use preview_cargo before coordinate interactions. Agents may prepare a publication review, but only the human can publish from the companion interface.",
     },
+  );
+
+  server.registerTool(
+    "get_cargo_attach_state",
+    {
+      title: "Check live Cargo tab context",
+      description: "Check whether an existing-browser Cargo context request is awaiting capture and whether the last attached context is fresh or stale. This never reads Cargo or changes content.",
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    },
+    () => callBridge("/api/active-tab"),
+  );
+
+  server.registerTool(
+    "request_cargo_context",
+    {
+      title: "Request live Cargo tab context",
+      description: "Create a single-use 90-second request for read-only context from the Cargo tab the human explicitly asked the agent to use. This does not read, edit, or publish Cargo.",
+      inputSchema: z.object({ confirmed: z.literal(true).describe("True only after the human explicitly asks to use their open Cargo tab in this conversation.") }),
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    },
+    () => callBridge("/api/active-tab/request", {}),
+  );
+
+  server.registerTool(
+    "attach_cargo_context",
+    {
+      title: "Attach live Cargo tab context",
+      description: "Relay one current, sanitized Cargo viewport from a browser host into the short-lived read-only context request. Never send cookies, tokens, storage, form values, raw DOM, selectors, query strings, or hashes.",
+      inputSchema: activeTabContextSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    },
+    (input) => callBridge("/api/active-tab/context", input),
   );
 
   server.registerTool(
@@ -89,17 +132,6 @@ function createServer() {
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     },
     ({ refresh }) => refresh === true ? callBridge("/api/workspace/refresh", {}) : callBridge("/api/workspace"),
-  );
-
-  server.registerTool(
-    "open_cargo_session",
-    {
-      title: "Open Cargo browser",
-      description: "Open or focus the dedicated Cargo browser. The user signs in directly there.",
-      inputSchema: z.object({ destination: z.enum(["workspace", "selected_site"]).optional() }),
-      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-    },
-    (input) => callBridge("/api/session/open", input),
   );
 
   server.registerTool(
@@ -185,6 +217,28 @@ function createServer() {
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     },
     (input) => callBridge("/api/preview", input),
+  );
+
+  server.registerTool(
+    "get_cargo_editor_context",
+    {
+      title: "Refresh active Cargo editor context",
+      description: "Capture the page already open in Cargo as a content-only image with its active site, page, visible text, assets, draft version, and refresh time. This never navigates or edits.",
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    },
+    () => callBridge("/api/editor/context"),
+  );
+
+  server.registerTool(
+    "get_cargo_screen_context",
+    {
+      title: "Refresh current Cargo screen",
+      description: "Capture the authenticated Cargo screen currently visible in the controlled Cargo browser, including a viewport image, semantic outline, recognized screen kind, route, active site/page when known, state version, and short-lived freshness indicator. Never navigates or edits.",
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    },
+    () => callBridge("/api/screen/context"),
   );
 
   server.registerTool(
