@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "dev:local": "node scripts/dev-local.mjs",
     "dev": "concurrently -k -n server,client -c cyan,magenta \"tsx watch src/server/index.ts\" \"vite --host 127.0.0.1\"",
     "mcp": "tsx src/mcp/server.ts",
     "mcp:start": "node dist/server/mcp/server.js",

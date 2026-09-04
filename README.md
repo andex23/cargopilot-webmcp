@@ -2,30 +2,40 @@
 
 <img src="public/cargopilot-thumbnail.png" alt="CargoPilot editorial project cover showing two cursors collaborating on a portfolio layout" width="640">
 
-CargoPilot is an installable WebMCP and MCP companion for Cargo 3. It lets designers, artists, photographers, and studios use an AI agent to inspect, create, revise, preview, and prepare their own Cargo portfolio drafts while keeping authentication and final publication under human control.
+CargoPilot is an installable WebMCP and MCP companion for Cargo 3. It gives a creator and an agent an explicitly shared, short-lived reference to a signed-in Cargo page, with visible freshness and a separate confirmation boundary for supported Chrome editing recipes.
 
 ## Live companion
 
 [https://cargopilot-webmcp.vercel.app](https://cargopilot-webmcp.vercel.app)
 
-The public companion is only an interface. Every user installs their own local CargoPilot connector and Chrome extension. The extension explicitly attaches one user-selected, already signed-in Cargo tab as short-lived read-only context. A different, visible 30-minute approval can enable two deterministic editor actions—exact text replacement and native Backdrop selection—with postcondition checks. It never launches another browser profile, reads Cargo cookies, stores draft content on Vercel, or publishes.
+The public companion requires a local connector for private Cargo context. Chrome users can attach a selected signed-in Cargo tab through the extension. In Codex/ChatGPT's in-app browser, a browser-capable agent can instead relay an explicitly authorized screenshot and bounded visible context through the browser-host attachment tools. These are different paths: Chrome extensions do not run inside the in-app browser, and the companion cannot independently inspect another tab.
+
+The shared canvas is a **read-only snapshot reference**, not an embedded Cargo editor. It expires after 15 seconds and requires a new capture after navigation or changes. No cookies, passwords, browser storage, or raw DOM are exposed through context tools. The Chrome extension separately implements two approved fixed editor recipes; they are not enabled by read-only sharing and were not exercised in the final read-only demonstration.
+
+## Quick start for judges
+
+1. Clone this public repository. Use Node.js 22 or later and an existing Cargo account of your own.
+2. Run `npm ci` in `apps/local-bridge`, then `npm run dev:local`. Keep the terminal running; the API is on `127.0.0.1:3210` and the local UI on `127.0.0.1:3211`. On macOS this launcher uses an unsynced Application Support runtime to avoid iCloud-offloaded metadata.
+3. Open the [hosted companion](https://cargopilot-webmcp.vercel.app/) in a WebMCP-enabled browser. Without a connection it must show unavailable state, not a demonstration image.
+4. **Chrome:** load `apps/local-bridge/chrome-extension` as an unpacked extension. On your signed-in Cargo tab, click **Share with Codex** and keep the shared tab visible.
+5. **Codex/ChatGPT in-app browser:** use a host with actual browser access. Ask the agent to call `request_cargo_context` with your consent, capture your selected Cargo tab, then send the current screenshot and bounded semantic context to `attach_cargo_context`. The input schema is exposed by the tool. Merely opening the companion does not grant access to other tabs.
+6. Call `get_cargo_workspace`, `get_cargo_screen_context`, and, for an editor screen, `get_cargo_editor_context`. Verify the actual page, screenshot, capture time and `readOnly` status. Let the capture age past 15 seconds to verify explicit stale state. Refresh by making a new authorized capture.
+
+No project account credentials are provided: each installation uses its owner's signed-in Cargo tab. This is a local-assisted prototype, not a cloud-only or mobile-only service.
 
 ## How it works
 
 ```text
-Cargo page with native WebMCP in ChatGPT's browser
-                |
-                | high-level action over localhost
-                v
-Your installed CargoPilot MCP + bridge
-                ^
-                | approved command + verified result
-                |
-CargoPilot Chrome extension
-                |
-                | selected signed-in Cargo tab
-                v
-          Your Cargo 3 workspace
+Signed-in Cargo tab
+   |                    |
+   | Chrome extension   | browser-capable host agent
+   | explicit consent   | explicit consent + fresh capture
+   +----------+---------+
+              v
+     Private loopback bridge
+        |             |
+        v             v
+   WebMCP companion   Standard stdio MCP
 ```
 
 The same local bridge also exposes a standard stdio MCP server for Codex, Claude, and other compatible clients. Supported browsers discover its browser-native tools through `document.modelContext.registerTool(...)`.
@@ -63,7 +73,9 @@ Use this configuration, replacing `/absolute/path` with the cloned repository pa
 
 Load the unpacked extension from `apps/local-bridge/chrome-extension`. Select the intended signed-in Cargo dashboard or editor tab, open the extension, review the disclosure, and click **Share with Codex**. That single click attaches visible read-only context. Context expires after 15 seconds; **Point to something** adds viewport coordinates plus a bounded role/label without sending selectors or raw DOM.
 
-### 4. Add native Site Tools to your Cargo page
+### 4. Optional: add native Site Tools to your own Cargo page
+
+This modifies your Cargo page and is **not required** for the read-only companion demonstration. Do it only if you choose the separate Chrome verified-edit path.
 
 In Cargo Site Settings → CSS/HTML → HTML, add:
 
@@ -101,12 +113,18 @@ npm install
 npm run dev
 ```
 
+## Verification and current limits
+
+The 4 September 2026 read-only pass retrieved an actual signed-in Cargo dashboard and editor through deployed WebMCP and an actual stdio MCP client. Freshness expiry and unavailable state were exercised; no live Cargo mutation or publication tool was called. The local bridge has 64 passing automated tests, TypeScript checks pass, and extension 0.4.1 package/response checks pass.
+
+The final live pass did **not** re-test the installed Chrome extension's attach or mutation flow. Host capture is explicit and short-lived, not a continuous video stream. Editor typing, scrolling and navigation happen in Cargo; refresh the shared reference afterward. Uploaded asset placement and arbitrary template editing are not part of the approved selected-tab executor.
+
 Run the local Cargo bridge in development:
 
 ```bash
 cd apps/local-bridge
 npm install
-npm run dev
+npm run dev:local
 ```
 
 ## Safety model

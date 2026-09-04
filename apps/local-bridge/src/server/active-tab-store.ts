@@ -5,6 +5,7 @@ const REQUEST_TTL_MS = 90_000;
 const CONTEXT_TTL_MS = 15_000;
 
 export type ActiveTabAttachInput = {
+  source?: "chrome_extension" | "browser_host_attach";
   requestId: string;
   sourceUrl: string;
   title: string;
@@ -37,7 +38,7 @@ type ShareRequest = {
   status: "awaiting" | "attached" | "expired";
 };
 
-type AttachedContext = CargoScreenContext & { source: "chrome_extension" };
+type AttachedContext = CargoScreenContext & { source: "chrome_extension" | "browser_host_attach" };
 
 const iso = (time: number) => new Date(time).toISOString();
 const cleanText = (value: string, max: number) => value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "").trim().slice(0, max);
@@ -92,7 +93,7 @@ export class ActiveTabContextStore {
     const contextId = randomUUID();
     const expiresAt = iso(capturedAt + CONTEXT_TTL_MS);
     this.attached = {
-      source: "chrome_extension",
+      source: input.source ?? "chrome_extension",
       contextId,
       screenKind: input.screenKind,
       route: safeCargoUrl(input.sourceUrl),

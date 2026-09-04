@@ -5,6 +5,7 @@ describe("WebMCP tools", () => {
   it("keeps tool metadata concise and unique", () => {
     const tools = toolDefinitions();
     expect(tools.map((tool) => tool.name)).toEqual([
+      "request_cargo_context",
       "get_cargo_attach_state",
       "attach_cargo_context",
       "get_cargo_workspace",

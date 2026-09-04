@@ -42,6 +42,17 @@ export function toolDefinitions(): WebMcpTool[] {
 
   return [
     tool({
+      name: "request_cargo_context",
+      title: "Share the current Cargo tab",
+      description: "After the human asks to share their Cargo tab, create a single-use read-only capture request. The browser host then captures that tab and calls attach_cargo_context. No new login, edits, or publishing.",
+      inputSchema: objectSchema({confirmed:{type:"boolean",const:true,description:"True only when the human has asked to share or inspect this Cargo tab."}}, ["confirmed"]),
+      annotations: {untrustedContentHint:true},
+      run: async (input, signal) => {
+        if (input.confirmed !== true) throw new Error("Confirm that the human asked to share the current Cargo tab.");
+        return api("/api/active-tab/request", {method:"POST",body:{},signal,actor:"agent"});
+      },
+    }),
+    tool({
       name: "get_cargo_attach_state",
       title: "Check active Cargo tab sharing",
       description: "Read the current user-approved active-tab share request and attached-context freshness. Use before attaching a Cargo tab; this never reads cookies or changes Cargo.",
@@ -72,7 +83,7 @@ export function toolDefinitions(): WebMcpTool[] {
         try { return attachCargoContext(input as unknown as CargoAttachInput); }
         catch (error) {
           if (!(error instanceof Error) || !/matching live share request/i.test(error.message)) throw error;
-          return api("/api/active-tab/context", { method: "POST", body: input, signal, actor: "agent" });
+          return api("/api/active-tab/context", { method: "POST", body: {...input, source:"browser_host_attach"}, signal, actor: "agent" });
         }
       },
     }),

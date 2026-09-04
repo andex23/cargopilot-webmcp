@@ -14,6 +14,7 @@ describe("existing Chrome active-tab store", () => {
     expect(request?.status).toBe("awaiting");
     const result = store.attach({
       requestId: request!.id,
+      source: "browser_host_attach",
       sourceUrl: "https://cargo.site/?secret=value#private",
       title: "Cargo",
       screenKind: "dashboard",
@@ -31,6 +32,7 @@ describe("existing Chrome active-tab store", () => {
       },
     });
     expect(result.data?.route).toBe("https://cargo.site/");
+    expect(result.data?.source).toBe("browser_host_attach");
     expect(result.data?.target).toMatchObject({ x: 420, y: 260, role: "image", label: "Project cover" });
     expect(result.data).not.toHaveProperty("selector");
     expect(store.state().data?.request?.status).toBe("attached");

@@ -20,7 +20,7 @@ export type SessionStatus = {
   connected: boolean;
   authenticated: boolean;
   browserVisible: boolean;
-  connectionMode?: "automation_profile" | "existing_chrome_cdp";
+  connectionMode?: "automation_profile" | "existing_chrome_cdp" | "active_tab";
   url?: string;
   recovery?: string;
 };
@@ -33,6 +33,8 @@ export type SiteSnapshot = {
 };
 
 export type WorkspaceSnapshot = SessionStatus & {
+  readOnly?: boolean;
+  sharedContext?: CargoScreenContext;
   sites: CargoSite[];
   selectedSite?: CargoSite;
   pages: CargoPage[];

@@ -8,6 +8,7 @@ import type {
   SetCodeInput,
   ToolResult,
   UploadAssetsInput,
+  WorkspaceSnapshot,
 } from "../shared/types.js";
 import { AuditLog } from "./audit-log.js";
 import type { CargoAdapter } from "./cargo/adapter.js";
@@ -101,7 +102,32 @@ export class BridgeService {
     return result;
   }
 
-  async getWorkspace(refresh = false, signal?: AbortSignal) {
+  async getWorkspace(refresh = false, signal?: AbortSignal): Promise<ToolResult<WorkspaceSnapshot>> {
+    const attached = this.activeTabs.screen();
+    if (attached?.data) {
+      const screen = attached.data;
+      const fresh = attached.ok;
+      return this.result(
+        fresh ? `Shared Cargo ${screen.screenKind.replaceAll("_", " ")} is connected read-only.` : "Shared Cargo context is stale; capture the current tab again.",
+        {
+          connected: fresh,
+          authenticated: fresh && ["dashboard", "site_list", "settings", "editor"].includes(screen.screenKind),
+          browserVisible: fresh,
+          connectionMode: "active_tab",
+          readOnly: true,
+          sharedContext: screen,
+          url: screen.route,
+          sites: screen.site ? [screen.site] : [],
+          ...(screen.site ? { selectedSite: screen.site } : {}),
+          pages: screen.page ? [screen.page] : [],
+          ...(screen.page ? { activePageId: screen.page.id } : {}),
+          draftState: "unknown",
+          stateVersion: screen.stateVersion,
+        },
+        screen.stateVersion,
+        fresh ? undefined : "Refresh the shared Cargo tab. No other browser is used as a fallback.",
+      );
+    }
     return this.controller(async () => {
       const data = await this.cargo.getWorkspace(refresh, signal);
       return this.result(
@@ -613,7 +639,12 @@ export class BridgeService {
   }
 
   private controller<T>(operation: () => Promise<T>) {
-    return this.queue.run(this.controllerQueueKey, operation);
+    return this.queue.run(this.controllerQueueKey, async () => {
+      if (this.activeTabs.screen()) {
+        throw new BridgeError("CONFIRMATION_REQUIRED", "The attached Cargo tab is read-only. Legacy browser actions are blocked.", "Use a separately approved selected-tab edit session for verified edits. Sharing a screen never authorizes editing or publishing.", 403);
+      }
+      return operation();
+    });
   }
 
   private result<T>(

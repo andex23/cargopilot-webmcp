@@ -20,6 +20,7 @@ export type SessionStatus = {
   connected: boolean;
   authenticated: boolean;
   browserVisible: boolean;
+  connectionMode?: "automation_profile" | "existing_chrome_cdp" | "active_tab";
   url?: string;
   recovery?: string;
 };
@@ -32,6 +33,8 @@ export type SiteSnapshot = {
 };
 
 export type WorkspaceSnapshot = SessionStatus & {
+  readOnly?: boolean;
+  sharedContext?: CargoScreenContext;
   sites: CargoSite[];
   selectedSite?: CargoSite;
   pages: CargoPage[];
@@ -163,6 +166,16 @@ export type CargoScreenContext = {
   headings: string[];
   actions: string[];
   links: string[];
+  target?: {
+    targetId?: string;
+    x: number;
+    y: number;
+    normalizedX: number;
+    normalizedY: number;
+    rect: { x: number; y: number; width: number; height: number };
+    role: string;
+    label: string;
+  };
   site?: CargoSite;
   page?: CargoPage;
   preview: PreviewArtifact;

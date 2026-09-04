@@ -285,6 +285,7 @@ const ui = {
   connectionLabel: element<HTMLElement>("#connection-label"),
   toolStatus: element<HTMLElement>("#tool-status"),
   canvasTitle: element<HTMLElement>("#canvas-title"),
+  canvasMode: element<HTMLElement>("#canvas-mode"),
   canvasStage: element<HTMLElement>("#canvas-stage"),
   canvasEmpty: element<HTMLElement>("#canvas-empty"),
   canvasImage: element<HTMLImageElement>("#canvas-image"),
@@ -364,7 +365,8 @@ function setBusy(label?: string) {
   state.busy = label;
   ui.canvasLoading.hidden = !label;
   ui.saveState.className = `save-state ${label ? "working" : ""}`;
-  const attached = getCargoAttachState().context;
+  const shared = state.workspace?.sharedContext;
+  const attached = shared ? {screenKind:shared.screenKind,freshness:Date.now()<Date.parse(shared.freshness.expiresAt)?"fresh":"stale"} : getCargoAttachState().context;
   const idle = attached?.freshness === "fresh"
     ? `Active ${attached.screenKind.replaceAll("_", " ")} attached read-only`
     : attached ? "Attached context stale — share again" : state.workspace?.authenticated ? "Synced with Cargo automation" : "Cargo context unavailable";
@@ -373,7 +375,7 @@ function setBusy(label?: string) {
 
 function renderContextFreshness() {
   if (state.busy) return;
-  const context = state.contextFreshness;
+  const context = state.workspace?.sharedContext ? {...state.workspace.sharedContext.freshness, screenKind:state.workspace.sharedContext.screenKind} : state.contextFreshness;
   if (!context) {
     if (state.bridgeState === "failed") {
       ui.saveState.className = "save-state unavailable";
@@ -434,7 +436,9 @@ function positionTargetMarker() {
 function render() {
   state.attach = getCargoAttachState();
   const workspace = state.workspace;
-  const attached = state.attach.context;
+  const shared = workspace?.sharedContext;
+  const readOnly = workspace?.readOnly === true;
+  const attached = shared ? { title: shared.title, screenKind: shared.screenKind, freshness: Date.now() < Date.parse(shared.freshness.expiresAt) ? "fresh" : "stale" } : state.attach.context;
   const connected = workspace?.connected === true;
   const authenticated = workspace?.authenticated === true;
   const sites = workspace?.sites ?? [];
@@ -454,7 +458,7 @@ function render() {
         : "Connect local MCP";
   ui.connectLocal.classList.toggle("connected", bridgeConnected);
   ui.bridgeMessage.textContent = bridgeConnected
-    ? "Local bridge connected. Use Share with Codex in the CargoPilot Chrome extension."
+    ? attached ? "The agent and this canvas read the same Cargo snapshot. Ask the agent to refresh after navigating." : "Local bridge connected. Ask Codex to share your open Cargo tab, or use Share with Codex in the Chrome extension."
     : attached?.freshness === "fresh"
       ? `Active Cargo ${attached.screenKind.replaceAll("_", " ")} attached read-only.`
       : "Use the Cargo tab where you are already signed in.";
@@ -462,13 +466,13 @@ function render() {
   ui.siteSelect.innerHTML = `<option value="">${sites.length ? "Select a site" : "No sites available"}</option>${sites
     .map((site) => `<option value="${escapeHtml(site.id)}" ${site.id === selectedSiteId ? "selected" : ""}>${escapeHtml(site.name)}</option>`)
     .join("")}`;
-  ui.siteSelect.disabled = !authenticated || sites.length === 0 || Boolean(state.busy);
+  ui.siteSelect.disabled = readOnly || !authenticated || sites.length === 0 || Boolean(state.busy);
   ui.currentPageLabel.textContent = selectedPage?.title ?? attached?.title ?? "Select a page";
   ui.agentState.textContent = bridgeConnected
     ? state.webmcp.supported ? `${state.webmcp.registered} tools live` : "Bridge connected"
     : "Waiting for local MCP";
   ui.connectionDot.className = `connection-dot ${authenticated ? "online" : connected ? "waiting" : ""}`;
-  ui.connectionLabel.textContent = attached?.freshness === "fresh" ? "Chrome tab attached read-only" : authenticated ? "Legacy controller connected" : "Chrome tab not attached";
+  ui.connectionLabel.textContent = attached ? attached.freshness === "fresh" ? "Cargo tab shared · read-only" : "Shared Cargo context stale · refresh" : authenticated ? "Legacy controller connected" : "Cargo tab not shared";
   ui.toolStatus.textContent = bridgeConnected
     ? state.webmcp.supported ? `${state.webmcp.registered} agent tools available` : "Local bridge available"
     : "Connect the local MCP above";
@@ -483,12 +487,13 @@ function render() {
     )
     .join("");
   ui.pageEmpty.hidden = pages.length > 0;
-  ui.newPage.disabled = !workspace?.selectedSite || Boolean(state.busy);
+  ui.newPage.disabled = readOnly || !workspace?.selectedSite || Boolean(state.busy);
   ui.referenceSource.disabled = !state.selectedPageId;
   const referenceLabel = ui.referenceSource.nextElementSibling;
   if (referenceLabel) referenceLabel.textContent = selectedPage ? `Use “${selectedPage.title}”` : "Select a Cargo page first";
 
-  ui.canvasTitle.textContent = selectedPage?.title ?? "Choose a page";
+  ui.canvasTitle.textContent = selectedPage?.title ?? shared?.title ?? "Choose a page";
+  ui.canvasMode.textContent = readOnly ? attached?.freshness === "fresh" ? "Read-only snapshot" : "Stale snapshot · refresh" : state.previews.length ? "Live canvas" : "No Cargo context";
   ui.canvasStage.className = `canvas-stage ${state.viewport}`;
   ui.desktopView.className = state.viewport === "desktop" ? "active" : "";
   ui.mobileView.className = state.viewport === "mobile" ? "active" : "";
@@ -498,7 +503,10 @@ function render() {
   ui.canvasImage.hidden = !preview;
   ui.canvasEmpty.hidden = Boolean(preview) || Boolean(state.busy);
   ui.canvasLiveHint.hidden = !preview;
-  ui.canvasStage.classList.toggle("interactive", Boolean(preview));
+  ui.canvasLiveHint.textContent = readOnly ? "Read-only shared viewport. Scroll and edit in Cargo, then ask the agent to refresh the view." : "Swipe or scroll to move through the page. Click text, then type normally.";
+  ui.canvasStage.classList.toggle("interactive", Boolean(preview) && !readOnly);
+  ui.canvasStage.setAttribute("aria-label", readOnly ? "Read-only shared Cargo viewport" : "Interactive Cargo canvas");
+  ui.canvasKeyboard.disabled = readOnly || !preview;
   if (preview) {
     ui.canvasImage.src = preview.artifactUrl;
     ui.canvasImage.alt = preview.alt;
@@ -507,7 +515,7 @@ function render() {
     ui.canvasImage.alt = "";
   }
   window.requestAnimationFrame(positionTargetMarker);
-  ui.capturePreview.disabled = !state.selectedPageId || Boolean(state.busy);
+  ui.capturePreview.disabled = readOnly || !state.selectedPageId || Boolean(state.busy);
   ui.draftState.textContent = workspace?.draftState === "draft"
     ? "Unpublished Cargo draft"
     : workspace?.draftState === "clean"
@@ -557,7 +565,7 @@ function render() {
       </label>
     </li>`).join("");
   ui.stagedAssetEmpty.hidden = state.stagedAssets.length > 0;
-  ui.uploadStagedAssets.disabled = state.selectedStagedIds.size === 0 || !workspace?.selectedSite || Boolean(state.busy);
+  ui.uploadStagedAssets.disabled = readOnly || state.selectedStagedIds.size === 0 || !workspace?.selectedSite || Boolean(state.busy);
   ui.assetCount.textContent = String(assets.length);
   ui.assetList.innerHTML = assets.slice(0, 8).map((asset) => `<li><span>${asset.kind === "video" ? "▶" : asset.kind === "image" ? "▧" : "□"}</span><strong>${escapeHtml(asset.name)}</strong></li>`).join("");
   ui.assetEmpty.hidden = assets.length > 0;
@@ -570,7 +578,7 @@ function render() {
     .join("");
   ui.activityEmpty.hidden = state.activity.length > 0;
 
-  ui.saveCheckpoint.disabled = !state.selectedPageId || !preview || Boolean(state.busy);
+  ui.saveCheckpoint.disabled = readOnly || !state.selectedPageId || !preview || Boolean(state.busy);
   ui.checkpointCards.innerHTML = state.checkpoints.length
     ? state.checkpoints.slice(0, 6).map((checkpoint) => `
       <button type="button" data-checkpoint-action="compare" data-checkpoint-id="${escapeHtml(checkpoint.id)}" class="checkpoint-card ${checkpoint.id === state.compareCheckpointId ? "active" : ""}">
@@ -610,7 +618,7 @@ function render() {
     ui.comparisonCurrent.src = preview.artifactUrl;
   }
 
-  ui.preparePublish.disabled = !workspace?.selectedSite || Boolean(state.busy);
+  ui.preparePublish.disabled = readOnly || !workspace?.selectedSite || Boolean(state.busy);
   if (state.confirmation) {
     ui.publishCopy.textContent = `Prepared for ${state.confirmation.siteName}. Expires ${formatTime(state.confirmation.expiresAt)}.`;
     ui.publishChanges.innerHTML = state.confirmation.changes.map((change) => `<li>${escapeHtml(change)}</li>`).join("");
@@ -684,7 +692,22 @@ async function refresh(refreshCargo = false, quiet = false) {
       api<ActivityEntry[]>("/api/activity"),
       api<StagedAsset[]>("/api/assets/staged"),
     ]);
+    if (!workspace.data?.sharedContext && (state.workspace?.sharedContext || !workspace.data?.connected)) {
+      state.previews = [];
+      state.selectedPageId = undefined;
+      state.pageSnapshot = undefined;
+      state.confirmation = undefined;
+      state.contextFreshness = undefined;
+    }
     state.workspace = workspace.data;
+    if (state.workspace?.sharedContext) {
+      const context = state.workspace.sharedContext;
+      state.previews = [context.preview];
+      state.viewport = context.preview.viewport;
+      state.selectedPageId = context.page?.id;
+      state.pageSnapshot = undefined;
+      state.confirmation = undefined;
+    }
     state.stagedAssets = stagedAssets.data ?? [];
     const availableIds = new Set(state.stagedAssets.map((asset) => asset.id));
     state.selectedStagedIds = new Set([...state.selectedStagedIds].filter((id) => availableIds.has(id)));
@@ -754,6 +777,7 @@ async function refresh(refreshCargo = false, quiet = false) {
 }
 
 async function loadPage(pageId: string, capture = true) {
+  if (state.workspace?.readOnly) { render(); return; }
   clearNotice();
   const switchingPage = state.selectedPageId !== pageId;
   state.selectedPageId = pageId;
@@ -829,6 +853,7 @@ function focusCanvasKeyboard(point?: { localX: number; localY: number }) {
 function queueCanvasInteraction(
   interaction: Omit<CanvasInteractionInput, "pageId" | "viewport" | "snapshotId">,
 ) {
+  if (state.workspace?.readOnly) return Promise.resolve();
   const pageId = state.selectedPageId;
   const viewport = state.viewport;
   if (!pageId || !activePreview()) return Promise.resolve();

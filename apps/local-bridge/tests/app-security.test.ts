@@ -2,7 +2,8 @@ import { createServer } from "node:http";
 import { mkdtemp } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { toolDefinitions } from "../src/client/webmcp";
 import { createApp } from "../src/server/app";
 import { ArtifactStore } from "../src/server/artifact-store";
 import { AssetStagingStore } from "../src/server/asset-staging-store";
@@ -16,6 +17,7 @@ import { CheckpointStore, TaskStore } from "../src/server/collaboration-store";
 const servers: Array<ReturnType<typeof createServer>> = [];
 
 afterEach(async () => {
+  vi.unstubAllGlobals();
   await Promise.all(servers.splice(0).map((server) => new Promise<void>((resolve) => server.close(() => resolve()))));
 });
 
@@ -44,6 +46,21 @@ async function fixture() {
 }
 
 describe("local API publication authority", () => {
+  it("lets a confirmed WebMCP request prepare shared context without a companion pairing step", async () => {
+    const {url} = await fixture();
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: string, init?: RequestInit) => originalFetch(new URL(input, url), init));
+    vi.stubGlobal("window", new EventTarget());
+    const request = toolDefinitions().find(tool => tool.name === "request_cargo_context");
+    if (!request) throw new Error("The agent cannot request context through WebMCP");
+    await expect(request.execute({confirmed:false}, {signal:new AbortController().signal})).rejects.toThrow(/confirm/i);
+    const result = await request.execute({confirmed:true}, {signal:new AbortController().signal}) as {ok:boolean; data:{request:{id:string;status:string}}};
+    expect(result.ok).toBe(true);
+    expect(result.data.request.status).toBe("awaiting");
+    const state = await (await originalFetch(`${url}/api/active-tab`)).json() as {data:{request:{id:string}}};
+    expect(state.data.request.id).toBe(result.data.request.id);
+  });
+
   it("does not accept an agent-supplied confirmation and copied approval header", async () => {
     const { adapter, service, url } = await fixture();
     const prepared = await service.preparePublish("site-1");

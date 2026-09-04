@@ -5,6 +5,7 @@ export const openSessionSchema = z.object({
 });
 
 export const activeTabContextSchema = z.object({
+  source: z.enum(["chrome_extension", "browser_host_attach"]).optional(),
   requestId: z.string().uuid(),
   sourceUrl: z.string().url().max(2_000),
   title: z.string().max(500),
